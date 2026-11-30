@@ -12,7 +12,14 @@ import {
   Query,
   Res,
 } from '@nestjs/common';
-import { ApiNoContentResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
+  ApiNotFoundResponse,
+  ApiNoContentResponse,
+  ApiOkResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -39,6 +46,19 @@ export class EventsController {
     @Body() dto: CreateEventDto,
   ): Promise<EventWithDaysResponse> {
     return this.eventsService.create(circuitId, user, dto);
+  }
+
+  @Post('events/:id/duplicates')
+  @HttpCode(HttpStatus.CREATED)
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+  @ApiCreatedResponse({ description: 'Novo evento em rascunho criado a partir do evento informado, com os dias.' })
+  @ApiForbiddenResponse({ description: 'Papéis de congregação não podem duplicar eventos.' })
+  @ApiNotFoundResponse({ description: 'Evento não encontrado no circuito.' })
+  async duplicate(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: JwtPayload,
+  ): Promise<EventWithDaysResponse> {
+    return this.eventsService.duplicate(id, user);
   }
 
   @Get('circuits/:circuitId/events')
