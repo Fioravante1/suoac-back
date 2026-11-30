@@ -983,6 +983,26 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Duplicar evento como rascunho",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/duplicates",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "duplicates"
+              ]
+            },
+            "description": "Cria um novo DRAFT com título, tipo, local, observações, valor, datas e prazos da origem. Todos os dias são copiados como ACTIVE com novos IDs; autor é o usuário atual. Não copia passageiros, pagamentos, despesas, status de lista nem marcos do ciclo de vida. Sem corpo obrigatório. Respostas: 201 EventWithDaysResponse; 400 UUID inválido; 401 sem sessão; 403 para papéis da congregação; 404 para origem inexistente ou de outro circuito. Restrito a CIRCUIT_COORDINATOR e CIRCUIT_ASSISTANT."
+          },
+          "response": []
         }
       ]
     },
