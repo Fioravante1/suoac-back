@@ -1,9 +1,10 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CircuitsController } from './circuits.controller';
 import { CircuitsService } from './circuits.service';
-import type { CircuitResponse } from './interfaces/circuit-response.interface';
+import type { CircuitResponse, OwnCircuitResponse } from './interfaces/circuit-response.interface';
 
 // ── Helpers ──────────────────────────────────────────────────────
 function buildCircuit(overrides: Partial<CircuitResponse> = {}): CircuitResponse {
@@ -52,7 +53,11 @@ describe('CircuitsController', () => {
   // ── findOwn ──────────────────────────────────────────────────
   describe('findOwn', () => {
     it('deve delegar a busca do circuito do usuário ao service', async () => {
-      const expected = buildCircuit();
+      const expected: OwnCircuitResponse = {
+        ...buildCircuit(),
+        congregationCount: 12,
+        assistants: [{ id: 'assistant-1', name: 'Paulo Santos' }],
+      };
       const user = buildUser();
       serviceMock.findOwn.mockResolvedValue(expected);
 
@@ -60,6 +65,10 @@ describe('CircuitsController', () => {
 
       expect(result).toEqual(expected);
       expect(serviceMock.findOwn).toHaveBeenCalledWith(user);
+    });
+
+    it('não deve restringir por papel: os quatro papéis leem o próprio circuito', () => {
+      expect(Reflect.getMetadata(ROLES_KEY, CircuitsController.prototype.findOwn)).toBeUndefined();
     });
   });
 

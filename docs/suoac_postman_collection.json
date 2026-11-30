@@ -457,7 +457,8 @@
                 "circuits",
                 "me"
               ]
-            }
+            },
+            "description": "Circuito do usuário logado, para os quatro papéis. Além de id, name, city, state, createdAt e updatedAt, traz congregationCount (congregações ativas do circuito) e assistants (lista de { id, name } dos usuários ativos com papel CIRCUIT_ASSISTANT, do mais antigo ao mais novo; [] sem assistente ativo e sempre [] para os papéis da congregação). Respostas: 200; 401 sem sessão; 404 circuito não encontrado."
           },
           "response": []
         },
