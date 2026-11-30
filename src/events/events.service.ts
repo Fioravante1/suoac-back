@@ -12,7 +12,7 @@ import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/ci
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import type { EventDayResponse } from '../event-days/interfaces/event-day-response.interface';
 import { Prisma } from '../generated/prisma/client';
-import { EventStatus, EventType } from '../generated/prisma/enums';
+import { EventDayStatus, EventStatus, EventType } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
 import type { CreateEventDto } from './dto/create-event.dto';
 import type { TransitionEventStatusDto } from './dto/transition-event-status.dto';
@@ -238,6 +238,70 @@ export class EventsService {
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: event.id }, 'Falha ao gravar audit log'));
     return this.toResponseWithDays(event);
+  }
+
+  /**
+   * Copia apenas a configuração do evento e seus dias numa escrita aninhada atômica.
+   * Datas antigas permanecem para edição; marcos e relações operacionais não são herdados.
+   */
+  async duplicate(id: string, user: JwtPayload): Promise<EventWithDaysResponse> {
+    if (!isCircuitRole(user.role)) {
+      throw new ForbiddenException('Apenas papéis do circuito podem duplicar eventos');
+    }
+
+    // O contrato de duplicação oculta a existência de eventos de outros circuitos com 404.
+    const source = await this.prisma.client.event.findFirst({
+      where: { id, circuitId: user.circuitId },
+      include: EVENT_DAYS_IN_ORDER,
+    });
+
+    if (!source) {
+      this.logger.warn(`Evento não encontrado para duplicação — id=${id}, circuitId=${user.circuitId}`);
+      throw new NotFoundException('Evento não encontrado');
+    }
+
+    const duplicatedDays = source.eventDays.map((day) => ({
+      dayNumber: day.dayNumber,
+      date: day.date,
+      label: day.label,
+      departureTime: day.departureTime,
+      returnTime: day.returnTime,
+      status: EventDayStatus.ACTIVE,
+    }));
+
+    const duplicated = await this.prisma.client.event.create({
+      data: {
+        title: source.title,
+        type: source.type,
+        ticketPrice: source.ticketPrice,
+        status: EventStatus.DRAFT,
+        registrationDeadline: source.registrationDeadline,
+        paymentDeadline: source.paymentDeadline,
+        venue: source.venue,
+        address: source.address,
+        city: source.city,
+        state: source.state,
+        observations: source.observations,
+        circuitId: source.circuitId,
+        createdById: user.sub,
+        publishedAt: null,
+        registrationClosedAt: null,
+        cancelledAt: null,
+        cancelledById: null,
+        eventDays: { create: duplicatedDays },
+      },
+      include: EVENT_DAYS_IN_ORDER,
+    });
+
+    this.logger.log(`Evento duplicado — sourceId=${source.id}, id=${duplicated.id}, circuitId=${source.circuitId}`);
+    void this.auditLogService
+      .log('CREATE', 'Event', duplicated.id, user.sub, {
+        oldValues: null,
+        newValues: { ...duplicated, duplicatedFromEventId: source.id } as unknown as Record<string, unknown>,
+      })
+      .catch((err: unknown) => this.logger.error({ err, entityId: duplicated.id }, 'Falha ao gravar audit log'));
+
+    return this.toResponseWithDays(duplicated);
   }
 
   async findByCircuit(

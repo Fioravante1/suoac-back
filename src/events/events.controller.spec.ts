@@ -1,4 +1,10 @@
-import { ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  HttpStatus,
+  RequestMethod,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { FastifyReply } from 'fastify';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -59,6 +65,7 @@ describe('EventsController', () => {
   beforeEach(async () => {
     serviceMock = {
       create: jest.fn(),
+      duplicate: jest.fn(),
       findByCircuit: jest.fn(),
       findCurrent: jest.fn(),
       findOne: jest.fn(),
@@ -299,6 +306,31 @@ describe('EventsController', () => {
       );
 
       await expect(controller.remove(eventId, buildUser())).rejects.toThrow(UnprocessableEntityException);
+    });
+  });
+  describe('duplicate', () => {
+    it('delega origem e usuário completo e retorna o novo evento com dias', async () => {
+      const user = buildUser();
+      const duplicated = buildEventWithDays({ id: 'evento-novo' });
+      serviceMock.duplicate.mockResolvedValue(duplicated);
+
+      expect(await controller.duplicate(eventId, user)).toEqual(duplicated);
+      expect(serviceMock.duplicate).toHaveBeenCalledWith(eventId, user);
+    });
+
+    it('declara o POST com status 201 restrito aos papéis do circuito', () => {
+      const handler = EventsController.prototype.duplicate;
+
+      expect(Reflect.getMetadata('path', handler)).toBe('events/:id/duplicates');
+      expect(Reflect.getMetadata('method', handler)).toBe(RequestMethod.POST);
+      expect(Reflect.getMetadata('__httpCode__', handler)).toBe(HttpStatus.CREATED);
+      expect(Reflect.getMetadata('roles', handler)).toEqual(['CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT']);
+    });
+
+    it('propaga o 404 sem revelar se a origem pertence a outro circuito', async () => {
+      serviceMock.duplicate.mockRejectedValue(new NotFoundException('Evento não encontrado'));
+
+      await expect(controller.duplicate(eventId, buildUser())).rejects.toThrow('Evento não encontrado');
     });
   });
 });

@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
+import { matches, mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import { Prisma, type PrismaClient as PrismaClientType } from '../generated/prisma/client';
@@ -153,15 +153,17 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
 describe('EventsService', () => {
   let service: EventsService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
+  let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
+    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
 
     const module = await Test.createTestingModule({
       providers: [
         EventsService,
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditLogService, useValue: auditLogMock },
       ],
     }).compile();
 
@@ -1250,6 +1252,164 @@ describe('EventsService', () => {
     it('mantém null para eventos legados', async () => {
       prismaMock.event.findUnique.mockResolvedValue(buildPrismaEvent({ status: 'CANCELLED' }) as never);
       expect(await service.cancel(eventId, buildUser())).toMatchObject({ cancelledAt: null, cancelledBy: null });
+    });
+  });
+  describe('duplicate', () => {
+    it.each(['DRAFT', 'OPEN', 'CLOSED', 'FINISHED', 'CANCELLED'])(
+      'duplica evento %s preservando configuração e datas antigas num novo rascunho',
+      async (status) => {
+        const source = buildPrismaEventWithDays(
+          {
+            status,
+            createdById: 'autor-original',
+            observations: 'Orientação original',
+            publishedAt: new Date('2026-01-01T00:00:00Z'),
+            registrationClosedAt: new Date('2026-02-01T00:00:00Z'),
+            cancelledAt: new Date('2026-03-01T00:00:00Z'),
+            cancelledById: 'autor-original',
+            cancelledBy: { id: 'autor-original', name: 'Autor original' },
+          },
+          [buildEventDay({ status: 'CANCELLED' }), buildEventDay({ id: 'dia-original-2', dayNumber: 2 })],
+        );
+        const copiedDays = source.eventDays.map((day, index) => ({
+          ...day,
+          id: `dia-novo-${index}`,
+          eventId: 'evento-novo',
+          status: 'ACTIVE',
+        }));
+        const duplicated = buildPrismaEventWithDays(
+          { id: 'evento-novo', observations: source.observations },
+          copiedDays,
+        );
+        prismaMock.event.findFirst.mockResolvedValue(source as never);
+        prismaMock.event.create.mockResolvedValue(duplicated as never);
+
+        const result = await service.duplicate(eventId, buildUser());
+
+        // A escrita tem lista explícita: nenhuma relação operacional ou identificador de origem entra na cópia.
+        expect(prismaMock.event.create).toHaveBeenCalledWith({
+          data: {
+            title: source.title,
+            type: source.type,
+            ticketPrice: source.ticketPrice,
+            status: 'DRAFT',
+            registrationDeadline: source.registrationDeadline,
+            paymentDeadline: source.paymentDeadline,
+            venue: source.venue,
+            address: source.address,
+            city: source.city,
+            state: source.state,
+            observations: source.observations,
+            circuitId,
+            createdById: userId,
+            publishedAt: null,
+            registrationClosedAt: null,
+            cancelledAt: null,
+            cancelledById: null,
+            eventDays: {
+              create: source.eventDays.map((day) => ({
+                dayNumber: day.dayNumber,
+                date: day.date,
+                label: day.label,
+                departureTime: day.departureTime,
+                returnTime: day.returnTime,
+                status: 'ACTIVE',
+              })),
+            },
+          },
+          include: { cancelledBy: { select: { id: true, name: true } }, eventDays: { orderBy: { dayNumber: 'asc' } } },
+        });
+        expect(result).toMatchObject({
+          id: 'evento-novo',
+          status: 'DRAFT',
+          createdById: userId,
+          publishedAt: null,
+          registrationClosedAt: null,
+          cancelledAt: null,
+          cancelledBy: null,
+        });
+        expect(result.days).toEqual(copiedDays);
+        expect(result.days.map((day) => day.id)).not.toEqual(source.eventDays.map((day) => day.id));
+        expect(result).not.toHaveProperty('eventPassengers');
+        expect(result).not.toHaveProperty('payments');
+        expect(result).not.toHaveProperty('expenses');
+        expect(result).not.toHaveProperty('congregationEventStatus');
+      },
+    );
+
+    it.each(['CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT'] as const)(
+      'permite duplicar como %s e registra o autor atual',
+      async (role) => {
+        const user = buildUser({ role, sub: 'autor-da-copia' });
+        prismaMock.event.findFirst.mockResolvedValue(buildPrismaEventWithDays() as never);
+        prismaMock.event.create.mockResolvedValue(
+          buildPrismaEventWithDays({ id: 'copia', createdById: user.sub }) as never,
+        );
+
+        const result = await service.duplicate(eventId, user);
+
+        expect(result.createdById).toBe(user.sub);
+        expect(auditLogMock.log).toHaveBeenCalledWith('CREATE', 'Event', 'copia', user.sub, {
+          oldValues: null,
+          newValues: expect.objectContaining({ duplicatedFromEventId: eventId }),
+        });
+      },
+    );
+
+    it.each(['CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'] as const)(
+      'nega duplicação para %s antes de consultar dados',
+      async (role) => {
+        await expect(service.duplicate(eventId, buildUser({ role }))).rejects.toThrow(ForbiddenException);
+
+        expect(prismaMock.event.findFirst).not.toHaveBeenCalled();
+        expect(prismaMock.event.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('retorna 404 para origem inexistente sem criar evento ou auditoria', async () => {
+      prismaMock.event.findFirst.mockResolvedValue(null);
+
+      await expect(service.duplicate(eventId, buildUser())).rejects.toThrow(NotFoundException);
+
+      expect(prismaMock.event.create).not.toHaveBeenCalled();
+      expect(auditLogMock.log).not.toHaveBeenCalled();
+    });
+
+    it('retorna 404 para origem existente em outro circuito sem revelar ou copiar seus dados', async () => {
+      const source = buildPrismaEventWithDays({ circuitId: 'outro-circuito' });
+      prismaMock.event.findFirst
+        .calledWith(matches<Prisma.EventFindFirstArgs | undefined>((args) => args?.where?.circuitId === circuitId))
+        .mockResolvedValue(null);
+      prismaMock.event.findFirst
+        .calledWith(matches<Prisma.EventFindFirstArgs | undefined>((args) => args?.where?.circuitId !== circuitId))
+        .mockResolvedValue(source as never);
+
+      await expect(service.duplicate(eventId, buildUser())).rejects.toThrow(NotFoundException);
+
+      expect(prismaMock.event.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: eventId, circuitId } }),
+      );
+      expect(prismaMock.event.create).not.toHaveBeenCalled();
+      expect(auditLogMock.log).not.toHaveBeenCalled();
+    });
+
+    it('preserva evento sem dias como rascunho sem criar dias fictícios', async () => {
+      prismaMock.event.findFirst.mockResolvedValue(buildPrismaEventWithDays({}, []) as never);
+      prismaMock.event.create.mockResolvedValue(buildPrismaEventWithDays({ id: 'copia' }, []) as never);
+
+      expect((await service.duplicate(eventId, buildUser())).days).toEqual([]);
+      expect(prismaMock.event.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ eventDays: { create: [] } }) }),
+      );
+    });
+
+    it('não falha a duplicação quando a auditoria rejeita', async () => {
+      prismaMock.event.findFirst.mockResolvedValue(buildPrismaEventWithDays() as never);
+      prismaMock.event.create.mockResolvedValue(buildPrismaEventWithDays({ id: 'copia' }) as never);
+      auditLogMock.log.mockRejectedValue(new Error('auditoria indisponível'));
+
+      await expect(service.duplicate(eventId, buildUser())).resolves.toMatchObject({ id: 'copia', status: 'DRAFT' });
+      expect(auditLogMock.log).toHaveBeenCalledTimes(1);
     });
   });
 });
