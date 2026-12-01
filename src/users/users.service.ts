@@ -149,11 +149,15 @@ export class UsersService {
     return this.toUserResponse(updated);
   }
 
-  /** Grava o usuário e apaga todas as sessões dele na mesma transação. */
+  /**
+   * Grava o usuário e apaga todas as sessões dele na mesma transação, junto com os
+   * erros de senha atual (SUC-125): a senha temporária é a saída do bloqueio da troca.
+   */
   private async updateAndRevokeSessions<T>(update: Prisma.PrismaPromise<T>, userId: string): Promise<T> {
     const [updated] = await this.prisma.client.$transaction([
       update,
       this.prisma.client.session.deleteMany({ where: { userId } }),
+      this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId } }),
     ]);
 
     return updated;
