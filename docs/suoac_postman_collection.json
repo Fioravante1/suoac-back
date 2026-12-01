@@ -774,7 +774,7 @@
                 "value": "application/json"
               }
             ],
-            "description": "Cria o evento em rascunho (DRAFT), com os dias. `date`, `endDate` (obrigatório no congresso regional, opcional em `OTHER`), `registrationDeadline` e `paymentDeadline` são datas no formato AAAA-MM-DD; outro formato, ou data que não existe, responde 400.\n\nO prazo vale até o fim do dia em São Paulo: `\"registrationDeadline\": \"2026-06-01\"` é gravado e devolvido como `2026-06-02T02:59:59.999Z`, o último instante de 01/06 lá (SUC-127).\n\n`type` aceita `ASSEMBLY` (1 dia), `REGIONAL_CONVENTION` (um dia por data, de `date` a `endDate`) e `OTHER` (1 dia, ou um por data se vier `endDate`, no máximo 7 dias, senão 422); outro valor responde 400. Na inscrição, `dayIds` é obrigatório só quando o evento tem mais de um dia ativo; com um só, o dia é escolhido sozinho (SUC-101).",
+            "description": "Cria o evento em rascunho (DRAFT), com os dias. `date`, `endDate` (obrigatório no congresso regional, opcional em `OTHER`), `registrationDeadline` e `paymentDeadline` são datas no formato AAAA-MM-DD; outro formato, ou data que não existe, responde 400.\n\nO prazo vale até o fim do dia em São Paulo: `\"registrationDeadline\": \"2026-06-01\"` é gravado e devolvido como `2026-06-02T02:59:59.999Z`, o último instante de 01/06 lá (SUC-127).\n\n`type` aceita `ASSEMBLY` (1 dia), `REGIONAL_CONVENTION` (um dia por data, de `date` a `endDate`) e `OTHER` (1 dia, ou um por data se vier `endDate`, no máximo 7 dias, senão 422); outro valor responde 400. Na inscrição, `dayIds` é obrigatório só quando o evento tem mais de um dia ativo; com um só, o dia é escolhido sozinho (SUC-101).\n\nFormato novo (SUC-112): `days` (1 a 14 itens `{ date, departureTime, returnTime }`, datas únicas, gravadas ordenadas por data) no lugar de `date`/`endDate`/horários, que seguem valendo para o v1. Com `days`, `ASSEMBLY` exige exatamente 1 dia (422), e data repetida responde 422. `address`, `city` e `state` são opcionais (a resposta os devolve `null` quando faltam); `venue` segue obrigatório. Exemplo do corpo: `{ \"title\": \"Congresso\", \"type\": \"REGIONAL_CONVENTION\", \"ticketPrice\": 40, \"registrationDeadline\": \"2026-10-12\", \"paymentDeadline\": \"2026-10-19\", \"venue\": \"Salão de Assembleias\", \"days\": [{ \"date\": \"2026-10-23\", \"departureTime\": \"06:30\", \"returnTime\": \"18:30\" }] }`.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"title\": \"Assembleia SP 2026\",\n  \"type\": \"ASSEMBLY\",\n  \"ticketPrice\": 25.00,\n  \"registrationDeadline\": \"2026-06-01\",\n  \"paymentDeadline\": \"2026-06-15\",\n  \"venue\": \"Salão Central\",\n  \"address\": \"Rua das Flores, 100\",\n  \"city\": \"São Paulo\",\n  \"state\": \"SP\",\n  \"date\": \"2026-07-10\",\n  \"departureTime\": \"06:00\",\n  \"returnTime\": \"18:00\"\n}"
@@ -891,7 +891,7 @@
           "name": "Update Event",
           "request": {
             "method": "PATCH",
-            "description": "Atualiza campos do evento. Campos permitidos dependem do status:\n- DRAFT: title, ticketPrice, registrationDeadline, paymentDeadline, venue, address, city, state, observations\n- OPEN: title, ticketPrice, registrationDeadline*, paymentDeadline*, venue, address, city, state, observations\n  * registrationDeadline e paymentDeadline só podem ser alterados por CIRCUIT_COORDINATOR (403 para outros)\n- CLOSED: observations\n- FINISHED: nenhum campo (422)\n\nCampos imutáveis (nunca editáveis): date, endDate, type, status, circuitId, createdById.\n\n`registrationDeadline` e `paymentDeadline` seguem o formato AAAA-MM-DD e a regra de fim do dia em São Paulo do Create Event.",
+            "description": "Atualiza campos do evento. Campos permitidos dependem do status:\n- DRAFT: title, ticketPrice, registrationDeadline, paymentDeadline, venue, address, city, state, observations\n- OPEN: title, ticketPrice, registrationDeadline*, paymentDeadline*, venue, address, city, state, observations\n  * registrationDeadline e paymentDeadline só podem ser alterados por CIRCUIT_COORDINATOR (403 para outros)\n- CLOSED: observations\n- FINISHED: nenhum campo (422)\n\nCampos imutáveis (nunca editáveis): date, endDate, type, status, circuitId, createdById.\n\n`registrationDeadline` e `paymentDeadline` seguem o formato AAAA-MM-DD e a regra de fim do dia em São Paulo do Create Event.\n\n`address`, `city` e `state` aceitam `null` para limpar o local (SUC-112). `type` não é aceito: responde 400.",
             "header": [
               {
                 "key": "Content-Type",
@@ -1056,6 +1056,41 @@
           "response": []
         },
         {
+          "name": "Add Day to Event",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Acrescenta um dia ao evento (SUC-112). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. Só em evento `DRAFT` ou `OPEN` (422 nos demais). `409` com `field: \"date\"` se já existe dia na data; `422` se a assembleia já tem 1 dia ativo. `dayNumber` e o rótulo seguem a ordem das datas: dia anterior aos existentes renumera os seguintes. `201` devolve o dia criado. O evento nunca passa de 14 dias no total, contando os cancelados: o 15º responde `422`.",
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/days",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "days"
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"date\": \"2026-10-24\",\n  \"departureTime\": \"07:00\",\n  \"returnTime\": \"17:00\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
           "name": "Get EventDay by ID",
           "request": {
             "method": "GET",
@@ -1126,6 +1161,31 @@
                 "event-days",
                 ":id",
                 "cancel"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{eventDayId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete EventDay",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "description": "Remove um dia (SUC-112). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `204` sem corpo. Só em evento `DRAFT`: `422` nos demais status e ao remover o último dia do evento. Os dias que sobram são renumerados pela ordem das datas.",
+            "url": {
+              "raw": "{{baseUrl}}/event-days/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "event-days",
+                ":id"
               ],
               "variable": [
                 {
