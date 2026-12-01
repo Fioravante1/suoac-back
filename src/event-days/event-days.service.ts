@@ -1,6 +1,7 @@
 import { ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import { Prisma } from '../generated/prisma/client';
 import { EventDayStatus, EventStatus, EventType } from '../generated/prisma/enums';
@@ -102,7 +103,9 @@ export class EventDaysService {
 
         if (!EDITABLE_EVENT_STATUSES.includes(locked.status)) {
           throw new UnprocessableEntityException(
-            `Não é possível adicionar dias a um evento com status ${locked.status}`,
+            fieldErrorBody(422, `Não é possível adicionar dias a um evento com status ${locked.status}`, {
+              code: EVENT_ERROR_CODES.STATUS_INVALID,
+            }),
           );
         }
 
@@ -114,13 +117,17 @@ export class EventDaysService {
         }
 
         if (existingDays.length >= MAX_EVENT_DAYS) {
-          throw new UnprocessableEntityException(`Um evento tem no máximo ${MAX_EVENT_DAYS} dias`);
+          throw new UnprocessableEntityException(
+            fieldErrorBody(422, `Um evento tem no máximo ${MAX_EVENT_DAYS} dias`, { field: 'days' }),
+          );
         }
 
         const hasActiveDay = existingDays.some((day) => day.status === EventDayStatus.ACTIVE);
 
         if (locked.type === EventType.ASSEMBLY && hasActiveDay) {
-          throw new UnprocessableEntityException('Uma assembleia tem exatamente 1 dia');
+          throw new UnprocessableEntityException(
+            fieldErrorBody(422, 'Uma assembleia tem exatamente 1 dia', { field: 'days' }),
+          );
         }
 
         const day = await tx.eventDay.create({
@@ -306,14 +313,18 @@ export class EventDaysService {
 
       if (locked.status !== EventStatus.DRAFT) {
         throw new UnprocessableEntityException(
-          `Só é possível remover dias de um evento em rascunho. Status atual: ${locked.status}`,
+          fieldErrorBody(422, `Só é possível remover dias de um evento em rascunho. Status atual: ${locked.status}`, {
+            code: EVENT_ERROR_CODES.STATUS_INVALID,
+          }),
         );
       }
 
       const daysCount = await tx.eventDay.count({ where: { eventId: day.eventId } });
 
       if (daysCount <= 1) {
-        throw new UnprocessableEntityException('Não é possível remover o último dia do evento');
+        throw new UnprocessableEntityException(
+          fieldErrorBody(422, 'Não é possível remover o último dia do evento', { field: 'days' }),
+        );
       }
 
       await tx.eventDay.delete({ where: { id } });

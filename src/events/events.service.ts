@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import type { EventDayResponse } from '../event-days/interfaces/event-day-response.interface';
@@ -65,6 +66,11 @@ const ROLE_RESTRICTED_FIELDS: Record<string, Record<string, string>> = {
     registrationDeadline: 'CIRCUIT_COORDINATOR',
     paymentDeadline: 'CIRCUIT_COORDINATOR',
   },
+};
+
+/** Nome do papel como o usuário o conhece: a mensagem de erro não expõe o identificador cru. */
+const ROLE_LABELS: Record<string, string> = {
+  CIRCUIT_COORDINATOR: 'o Coordenador do arranjo de ônibus no circuito',
 };
 
 /** Os dias do evento na ordem em que acontecem: detalhe, listagem e evento atual usam a mesma. */
@@ -417,7 +423,14 @@ export class EventsService {
 
     if (forbiddenFields.length > 0) {
       throw new UnprocessableEntityException(
-        `Campos não editáveis no status ${existing.status}: ${forbiddenFields.join(', ')}`,
+        fieldErrorBody(422, `Campos não editáveis no status ${existing.status}: ${forbiddenFields.join(', ')}`, {
+          field: forbiddenFields[0],
+          fields: forbiddenFields.map((field) => ({
+            field,
+            message: `Campo não editável no status ${existing.status}`,
+          })),
+          code: EVENT_ERROR_CODES.FIELD_NOT_EDITABLE,
+        }),
       );
     }
 
@@ -427,8 +440,21 @@ export class EventsService {
       : [];
 
     if (restrictedFields.length > 0) {
+      const requiredRole = restrictions![restrictedFields[0]!]!;
+
       throw new ForbiddenException(
-        `Apenas ${restrictions![restrictedFields[0]!]!} pode editar: ${restrictedFields.join(', ')}`,
+        fieldErrorBody(
+          403,
+          `Apenas ${ROLE_LABELS[requiredRole] ?? requiredRole} pode editar: ${restrictedFields.join(', ')}`,
+          {
+            field: restrictedFields[0],
+            fields: restrictedFields.map((field) => ({
+              field,
+              message: `Apenas ${ROLE_LABELS[requiredRole] ?? requiredRole} pode editar este campo`,
+            })),
+            code: EVENT_ERROR_CODES.FIELD_ROLE_RESTRICTED,
+          },
+        ),
       );
     }
 
@@ -621,11 +647,15 @@ export class EventsService {
    */
   private buildExplicitDays(type: EventType, input: CreateEventDayDto[]): EventDayCreateData[] {
     if (type === EventType.ASSEMBLY && input.length !== 1) {
-      throw new UnprocessableEntityException('Uma assembleia tem exatamente 1 dia');
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'Uma assembleia tem exatamente 1 dia', { field: 'days' }),
+      );
     }
 
     if (new Set(input.map((day) => day.date)).size !== input.length) {
-      throw new UnprocessableEntityException('As datas dos dias do evento não podem se repetir');
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'As datas dos dias do evento não podem se repetir', { field: 'days' }),
+      );
     }
 
     return [...input]
@@ -649,7 +679,9 @@ export class EventsService {
     const { date: startIso, departureTime, returnTime } = dto;
 
     if (!startIso || !departureTime || !returnTime) {
-      throw new UnprocessableEntityException('Informe days ou date, departureTime e returnTime');
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'Informe days ou date, departureTime e returnTime', { field: 'days' }),
+      );
     }
 
     if (requiresEndDate(dto.type) && !dto.endDate) {

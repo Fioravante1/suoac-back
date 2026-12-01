@@ -253,7 +253,7 @@ describe('Dias do evento: contrato HTTP e respostas de erro (e2e)', () => {
         .send(buildCreateBody({ type: 'ASSEMBLY' }))
         .expect(422);
 
-      expect(response.body).toMatchObject({ statusCode: 422, error: 'Unprocessable Entity' });
+      expect(response.body).toMatchObject({ statusCode: 422, error: 'Unprocessable Entity', field: 'days' });
       expect(prismaMock.event.create).not.toHaveBeenCalled();
     });
 
@@ -263,7 +263,9 @@ describe('Dias do evento: contrato HTTP e respostas de erro (e2e)', () => {
         { date: '2026-10-23', departureTime: '07:00', returnTime: '17:00' },
       ];
 
-      await request(app.getHttpServer()).post(url).send(buildCreateBody({ days })).expect(422);
+      const response = await request(app.getHttpServer()).post(url).send(buildCreateBody({ days })).expect(422);
+
+      expect(response.body).toMatchObject({ statusCode: 422, field: 'days' });
     });
   });
 
@@ -360,7 +362,12 @@ describe('Dias do evento: contrato HTTP e respostas de erro (e2e)', () => {
 
       const response = await request(app.getHttpServer()).post(url).send(body).expect(422);
 
-      expect(response.body).toMatchObject({ statusCode: 422, error: 'Unprocessable Entity' });
+      expect(response.body).toMatchObject({
+        statusCode: 422,
+        error: 'Unprocessable Entity',
+        code: 'EVENT_STATUS_INVALID',
+      });
+      expect(response.body).not.toHaveProperty('field');
     });
 
     it('responde 422 no 15º dia do evento, contando os cancelados', async () => {
@@ -372,7 +379,7 @@ describe('Dias do evento: contrato HTTP e respostas de erro (e2e)', () => {
 
       const response = await request(app.getHttpServer()).post(url).send(body).expect(422);
 
-      expect(response.body).toMatchObject({ statusCode: 422, error: 'Unprocessable Entity' });
+      expect(response.body).toMatchObject({ statusCode: 422, error: 'Unprocessable Entity', field: 'days' });
       expect((response.body as { message: string }).message).toContain('no máximo 14 dias');
       expect(prismaMock.eventDay.create).not.toHaveBeenCalled();
     });
@@ -380,8 +387,9 @@ describe('Dias do evento: contrato HTTP e respostas de erro (e2e)', () => {
     it('responde 422 quando a assembleia já tem 1 dia ativo', async () => {
       givenEvent({ type: 'ASSEMBLY' }, [existingDay]);
 
-      await request(app.getHttpServer()).post(url).send(body).expect(422);
+      const response = await request(app.getHttpServer()).post(url).send(body).expect(422);
 
+      expect(response.body).toMatchObject({ statusCode: 422, field: 'days' });
       expect(prismaMock.eventDay.create).not.toHaveBeenCalled();
     });
   });
@@ -443,7 +451,12 @@ describe('Dias do evento: contrato HTTP e respostas de erro (e2e)', () => {
 
       const response = await request(app.getHttpServer()).delete(url).expect(422);
 
-      expect(response.body).toMatchObject({ statusCode: 422, error: 'Unprocessable Entity' });
+      expect(response.body).toMatchObject({
+        statusCode: 422,
+        error: 'Unprocessable Entity',
+        code: 'EVENT_STATUS_INVALID',
+      });
+      expect(response.body).not.toHaveProperty('field');
       expect(prismaMock.eventDay.delete).not.toHaveBeenCalled();
     });
 
@@ -452,6 +465,7 @@ describe('Dias do evento: contrato HTTP e respostas de erro (e2e)', () => {
 
       const response = await request(app.getHttpServer()).delete(url).expect(422);
 
+      expect(response.body).toMatchObject({ statusCode: 422, field: 'days' });
       expect((response.body as { message: string }).message).toContain('último dia');
       expect(prismaMock.eventDay.delete).not.toHaveBeenCalled();
     });
@@ -485,13 +499,43 @@ describe('Dias do evento: contrato HTTP e respostas de erro (e2e)', () => {
       currentUser = buildUser({ role: 'CIRCUIT_ASSISTANT' });
       prismaMock.event.findUnique.mockResolvedValue(buildEvent({ status: 'OPEN' }) as never);
 
-      await request(app.getHttpServer()).patch(url).send({ paymentDeadline: '2026-10-25' }).expect(403);
+      const response = await request(app.getHttpServer())
+        .patch(url)
+        .send({ paymentDeadline: '2026-10-25', registrationDeadline: '2026-10-20' })
+        .expect(403);
+
+      expect(response.body).toMatchObject({
+        statusCode: 403,
+        error: 'Forbidden',
+        field: 'registrationDeadline',
+        code: 'EVENT_FIELD_ROLE_RESTRICTED',
+        fields: [
+          { field: 'registrationDeadline', message: expect.any(String) },
+          { field: 'paymentDeadline', message: expect.any(String) },
+        ],
+      });
+      expect((response.body as { message: string }).message).toContain('Coordenador do arranjo de ônibus no circuito');
+      expect((response.body as { message: string }).message).not.toContain('CIRCUIT_COORDINATOR');
     });
 
     it('responde 422 ao editar campo bloqueado pelo status', async () => {
       prismaMock.event.findUnique.mockResolvedValue(buildEvent({ status: 'CLOSED' }) as never);
 
-      await request(app.getHttpServer()).patch(url).send({ title: 'Outro nome' }).expect(422);
+      const response = await request(app.getHttpServer())
+        .patch(url)
+        .send({ title: 'Outro nome', venue: 'Outro salão' })
+        .expect(422);
+
+      expect(response.body).toMatchObject({
+        statusCode: 422,
+        error: 'Unprocessable Entity',
+        field: 'title',
+        code: 'EVENT_FIELD_NOT_EDITABLE',
+        fields: [
+          { field: 'title', message: expect.any(String) },
+          { field: 'venue', message: expect.any(String) },
+        ],
+      });
     });
   });
 });

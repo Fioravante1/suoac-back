@@ -508,6 +508,16 @@ describe('EventsService', () => {
       );
     });
 
+    it('deve apontar field days quando não vem days nem os campos legados', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      const { date: _date, ...withoutDate } = buildCreateDto();
+
+      const error = await service.create(circuitId, buildUser(), withoutDate).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(UnprocessableEntityException);
+      expect((error as UnprocessableEntityException).getResponse()).toMatchObject({ field: 'days' });
+    });
+
     it('deve aceitar 1 dia numa assembleia', async () => {
       prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
       prismaMock.event.create.mockResolvedValue(buildPrismaEventWithDays() as never);
