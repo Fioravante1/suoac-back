@@ -53,7 +53,8 @@ o que vale igual no backend e no frontend. **Não edite esses arquivos aqui** �
 | - | - |
 | `postura-do-agente.md` | sempre — decisões são do usuário, o card vai até o fim e verificação obrigatória |
 | `jira.md` | sempre — rastreamento obrigatório de cards no projeto `SUC` |
-| `branches-e-prs.md` | sempre — nome de branch, template de PR e regra de só commitar quando pedido explicitamente |
+| `branches-e-prs.md` | sempre — nome de branch, template de PR e quando commitar (pedido explícito ou fluxo do card) |
+| `fluxo-de-implementacao.md` | sempre — "implementa o card": implementador (Sonnet), revisor (Opus), correção e PR aberto |
 | `commits.md` | sempre — Conventional Commits em português, organização por significado, sem trailer de IA |
 | `idioma-do-codigo.md` | `**/*.{ts,tsx}`, `**/*.{js,mjs,cjs}`, `prisma/schema.prisma` — identificadores em inglês, textos humanos em português |
 | `aninhamento-e-ternarios.md` | `**/*.{ts,tsx}` — early returns obrigatórios, proibido `if` ou ternário aninhado |

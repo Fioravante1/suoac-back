@@ -1,15 +1,15 @@
 ---
 trigger: always_on
-description: Regras de branches, commits apenas sob pedido explícito e template de pull request
+description: Regras de branches, quando commitar e abrir PR, e template de pull request
 ---
 
 # Branches, commits e pull requests
 
-**Commitar, fazer push e abrir PR acontecem apenas quando o usuário pedir, explicitamente.**
-Terminar a implementação **não** autoriza commitar. O padrão ao concluir um trabalho é deixá-lo na
-árvore de trabalho e avisar que está pronto para revisão — o usuário revisa o diff antes de
-qualquer coisa entrar no histórico. Commitar por conta própria atropela a revisão e obriga a
-desfazer commits.
+**Commitar, fazer push e abrir PR acontecem em dois casos: quando o usuário pedir, explicitamente,
+ou dentro do fluxo de "implementar o card" (ver `fluxo-de-implementacao.md`), cujo pedido já os
+autoriza na branch do card.** Fora disso, terminar a implementação **não** autoriza commitar: deixe o
+trabalho na árvore de trabalho e avise que está pronto para revisão. Dentro do fluxo, a revisão do
+usuário acontece no PR, e a autorização nunca cobre merge nem push em `main` ou `develop`.
 
 - Branch: `tipo/suc-XX-descricao-curta` (ex.: `feat/suc-23-formulario-login`).
 - Commit: ver as regras de commit; a chave do card vai no rodapé.
