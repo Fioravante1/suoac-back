@@ -249,9 +249,11 @@ model Event {
   cancelledBy          User?     @relation("EventCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
 
   venue        String  @db.VarChar(200)
-  address      String  @db.VarChar(300)
-  city         String  @db.VarChar(100)
-  state        String  @db.VarChar(2)
+  /// Opcionais desde o SUC-112: o formulário novo informa só o local (`venue`). Sem eles, o recibo e o
+  /// relatório financeiro usam a cidade e o estado do circuito.
+  address      String? @db.VarChar(300)
+  city         String? @db.VarChar(100)
+  state        String? @db.VarChar(2)
   observations String? @db.Text
 
   circuitId String  @map("circuit_id") @db.Uuid

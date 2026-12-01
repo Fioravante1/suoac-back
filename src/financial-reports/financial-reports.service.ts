@@ -146,6 +146,7 @@ export class FinancialReportsService {
           title: true,
           city: true,
           state: true,
+          circuit: { select: { city: true, state: true } },
           eventDays: { select: { date: true }, orderBy: { date: 'asc' } },
         },
       }),
@@ -164,8 +165,9 @@ export class FinancialReportsService {
 
     const data: FinancialReportPdfData = {
       eventTitle: event.title,
-      city: event.city,
-      state: event.state,
+      // O evento do formulário novo não tem cidade nem estado: vale os do circuito.
+      city: event.city ?? event.circuit.city,
+      state: event.state ?? event.circuit.state,
       eventDates: this.formatDateRange(days),
       monthYearLabel: days[0] ? this.formatMonthYear(days[0]) : '',
       revenueByCongregation: report.revenue.byCongregation.map((r) => ({
