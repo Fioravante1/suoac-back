@@ -4,7 +4,11 @@ import type { UserResponse } from '../users/interfaces/user-response.interface';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { CircuitSignupService } from './circuit-signup.service';
-import type { AuthResponse } from './interfaces/auth-response.interface';
+import type {
+  AuthResponse,
+  ChangePasswordResponse,
+  PasswordChangeContextResponse,
+} from './interfaces/auth-response.interface';
 import { PasswordResetService } from './password-reset.service';
 
 // ── Constants ────────────────────────────────────────────────────
@@ -37,10 +41,16 @@ function buildAuthResponse(): AuthResponse {
   };
 }
 
+function buildChangePasswordResponse(): ChangePasswordResponse {
+  return { ...buildAuthResponse(), revokedSessionsCount: 2, changedAt: new Date('2026-12-01T17:30:00Z') };
+}
+
 // ── Test Suite ───────────────────────────────────────────────────
 describe('AuthController', () => {
   let controller: AuthController;
-  let serviceMock: jest.Mocked<Pick<AuthService, 'login' | 'refreshTokens' | 'logout' | 'changePassword'>>;
+  let serviceMock: jest.Mocked<
+    Pick<AuthService, 'login' | 'refreshTokens' | 'logout' | 'changePassword' | 'getPasswordChangeContext'>
+  >;
   let passwordResetMock: jest.Mocked<Pick<PasswordResetService, 'requestReset' | 'verifyToken' | 'resetPassword'>>;
   let circuitSignupMock: jest.Mocked<Pick<CircuitSignupService, 'requestSignup' | 'confirmSignup'>>;
 
@@ -50,6 +60,7 @@ describe('AuthController', () => {
       refreshTokens: jest.fn(),
       logout: jest.fn(),
       changePassword: jest.fn(),
+      getPasswordChangeContext: jest.fn(),
     };
 
     passwordResetMock = {
@@ -146,28 +157,55 @@ describe('AuthController', () => {
   describe('changePassword', () => {
     const dto = { currentPassword: '80275@Suoac', newPassword: 'NovaSenha@123' };
 
-    it('deve delegar ao service com userId do @CurrentUser e retornar AuthResponse', async () => {
-      const expected = buildAuthResponse();
+    it('deve delegar ao service com userId do @CurrentUser e retornar ChangePasswordResponse', async () => {
+      const expected = buildChangePasswordResponse();
       serviceMock.changePassword.mockResolvedValue(expected);
 
       const result = await controller.changePassword(USER_ID, dto);
 
       expect(result).toEqual(expected);
-      expect(serviceMock.changePassword).toHaveBeenCalledWith(USER_ID, dto, false);
+      expect(serviceMock.changePassword).toHaveBeenCalledWith(USER_ID, dto, false, undefined);
     });
 
     it('deve repassar o modo estendido da sessão ao service', async () => {
-      serviceMock.changePassword.mockResolvedValue(buildAuthResponse());
+      serviceMock.changePassword.mockResolvedValue(buildChangePasswordResponse());
 
       await controller.changePassword(USER_ID, dto, true);
 
-      expect(serviceMock.changePassword).toHaveBeenCalledWith(USER_ID, dto, true);
+      expect(serviceMock.changePassword).toHaveBeenCalledWith(USER_ID, dto, true, undefined);
+    });
+
+    it('deve repassar o sid da sessão atual ao service', async () => {
+      serviceMock.changePassword.mockResolvedValue(buildChangePasswordResponse());
+
+      await controller.changePassword(USER_ID, dto, false, 'session-1');
+
+      expect(serviceMock.changePassword).toHaveBeenCalledWith(USER_ID, dto, false, 'session-1');
     });
 
     it('deve propagar UnauthorizedException do service', async () => {
       serviceMock.changePassword.mockRejectedValue(new UnauthorizedException('Senha atual incorreta'));
 
       await expect(controller.changePassword(USER_ID, dto)).rejects.toThrow(UnauthorizedException);
+    });
+  });
+
+  // ── getPasswordChangeContext ───────────────────────────────────
+  describe('getPasswordChangeContext', () => {
+    it('deve delegar ao service com userId e sid do @CurrentUser', async () => {
+      const expected: PasswordChangeContextResponse = {
+        passwordChangedAt: null,
+        otherActiveSessionsCount: 0,
+        lastOtherSessionAt: null,
+        lockedUntil: null,
+        remainingAttempts: 5,
+      };
+      serviceMock.getPasswordChangeContext.mockResolvedValue(expected);
+
+      const result = await controller.getPasswordChangeContext(USER_ID, 'session-1');
+
+      expect(result).toEqual(expected);
+      expect(serviceMock.getPasswordChangeContext).toHaveBeenCalledWith(USER_ID, 'session-1');
     });
   });
 
