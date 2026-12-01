@@ -13,23 +13,15 @@ import type { PaginatedResponse } from '../common/interfaces/paginated-response.
 import type { EventDayResponse } from '../event-days/interfaces/event-day-response.interface';
 import { Prisma } from '../generated/prisma/client';
 import { EventDayStatus, EventStatus, EventType } from '../generated/prisma/enums';
+import { buildEventDayLabel } from '../event-days/event-day-label.util';
 import { PrismaService } from '../prisma/prisma.service';
+import type { CreateEventDayDto } from '../event-days/dto/create-event-day.dto';
 import type { CreateEventDto } from './dto/create-event.dto';
 import type { TransitionEventStatusDto } from './dto/transition-event-status.dto';
 import type { UpdateEventDto } from './dto/update-event.dto';
 import { addEventDays, countEventDays, MAX_OTHER_EVENT_DAYS, requiresEndDate, usesEndDate } from './event-type.util';
 import { endOfDayInEventTimezone, notEndedEventWhere, startOfTodayInEventTimezone } from './event-calendar.util';
 import type { EventResponse, EventWithDaysResponse } from './interfaces/event-response.interface';
-
-const WEEKDAYS_PT = [
-  'Domingo',
-  'Segunda-feira',
-  'Terça-feira',
-  'Quarta-feira',
-  'Quinta-feira',
-  'Sexta-feira',
-  'Sábado',
-];
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
   DRAFT: ['OPEN'],
@@ -159,14 +151,22 @@ interface EventRecord {
   cancelledAt: Date | null;
   cancelledBy: { id: string; name: string } | null;
   venue: string;
-  address: string;
-  city: string;
-  state: string;
+  address: string | null;
+  city: string | null;
+  state: string | null;
   observations: string | null;
   circuitId: string;
   createdById: string;
   createdAt: Date;
   updatedAt: Date;
+}
+
+interface EventDayCreateData {
+  dayNumber: number;
+  date: Date;
+  label: string;
+  departureTime: string;
+  returnTime: string;
 }
 
 interface EventDayRecord {
@@ -192,21 +192,7 @@ export class EventsService {
   async create(circuitId: string, user: JwtPayload, dto: CreateEventDto): Promise<EventWithDaysResponse> {
     await this.ensureCircuitExists(circuitId);
 
-    const startDate = new Date(`${dto.date}T00:00:00Z`);
-
-    if (requiresEndDate(dto.type) && !dto.endDate) {
-      throw new UnprocessableEntityException('endDate é obrigatório para congressos regionais');
-    }
-
-    if (usesEndDate(dto.type) && dto.endDate && new Date(`${dto.endDate}T00:00:00Z`) < startDate) {
-      throw new UnprocessableEntityException('endDate deve ser maior ou igual a date');
-    }
-
-    if (dto.type === EventType.OTHER && countEventDays(dto.type, dto.date, dto.endDate) > MAX_OTHER_EVENT_DAYS) {
-      throw new UnprocessableEntityException(`Um evento do tipo Outro tem no máximo ${MAX_OTHER_EVENT_DAYS} dias`);
-    }
-
-    const days = this.generateDays(dto);
+    const days = dto.days ? this.buildExplicitDays(dto.type, dto.days) : this.generateDays(dto);
 
     const event = await this.prisma.client.event.create({
       data: {
@@ -217,9 +203,9 @@ export class EventsService {
         registrationDeadline: endOfDayInEventTimezone(dto.registrationDeadline),
         paymentDeadline: endOfDayInEventTimezone(dto.paymentDeadline),
         venue: dto.venue,
-        address: dto.address,
-        city: dto.city,
-        state: dto.state.toUpperCase(),
+        address: dto.address ?? null,
+        city: dto.city ?? null,
+        state: dto.state?.toUpperCase() ?? null,
         observations: dto.observations ?? null,
         circuitId,
         createdById: user.sub,
@@ -458,7 +444,7 @@ export class EventsService {
         ...(dto.venue !== undefined && { venue: dto.venue }),
         ...(dto.address !== undefined && { address: dto.address }),
         ...(dto.city !== undefined && { city: dto.city }),
-        ...(dto.state !== undefined && { state: dto.state.toUpperCase() }),
+        ...(dto.state !== undefined && { state: dto.state?.toUpperCase() ?? null }),
         ...(dto.observations !== undefined && { observations: dto.observations }),
       },
       include: EVENT_CANCELLATION,
@@ -629,24 +615,70 @@ export class EventsService {
     return this.toResponse(updatedEvent);
   }
 
-  private generateDays(dto: CreateEventDto): Array<{
-    dayNumber: number;
-    date: Date;
-    label: string;
-    departureTime: string;
-    returnTime: string;
-  }> {
-    const totalDays = countEventDays(dto.type, dto.date, dto.endDate);
+  /**
+   * Dias do formato `days[]`: o `ASSEMBLY` tem exatamente 1, as datas não se repetem e a
+   * numeração segue a ordem das datas, não a do payload.
+   */
+  private buildExplicitDays(type: EventType, input: CreateEventDayDto[]): EventDayCreateData[] {
+    if (type === EventType.ASSEMBLY && input.length !== 1) {
+      throw new UnprocessableEntityException('Uma assembleia tem exatamente 1 dia');
+    }
+
+    if (new Set(input.map((day) => day.date)).size !== input.length) {
+      throw new UnprocessableEntityException('As datas dos dias do evento não podem se repetir');
+    }
+
+    return [...input]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((day, index) => {
+        const date = new Date(`${day.date}T00:00:00Z`);
+
+        return {
+          dayNumber: index + 1,
+          date,
+          label: buildEventDayLabel(index + 1, date),
+          departureTime: day.departureTime,
+          returnTime: day.returnTime,
+        };
+      });
+  }
+
+  /** Formato legado: `date` a `endDate` (conforme o tipo), com os mesmos horários em todos os dias. */
+  private generateDays(dto: CreateEventDto): EventDayCreateData[] {
+    // O DTO só dispensa estes campos quando `days` vem; aqui `days` não veio.
+    const { date: startIso, departureTime, returnTime } = dto;
+
+    if (!startIso || !departureTime || !returnTime) {
+      throw new UnprocessableEntityException('Informe days ou date, departureTime e returnTime');
+    }
+
+    if (requiresEndDate(dto.type) && !dto.endDate) {
+      throw new UnprocessableEntityException('endDate é obrigatório para congressos regionais');
+    }
+
+    if (
+      usesEndDate(dto.type) &&
+      dto.endDate &&
+      new Date(`${dto.endDate}T00:00:00Z`) < new Date(`${startIso}T00:00:00Z`)
+    ) {
+      throw new UnprocessableEntityException('endDate deve ser maior ou igual a date');
+    }
+
+    const totalDays = countEventDays(dto.type, startIso, dto.endDate);
+
+    if (dto.type === EventType.OTHER && totalDays > MAX_OTHER_EVENT_DAYS) {
+      throw new UnprocessableEntityException(`Um evento do tipo Outro tem no máximo ${MAX_OTHER_EVENT_DAYS} dias`);
+    }
 
     return Array.from({ length: totalDays }, (_, offset) => {
-      const date = addEventDays(dto.date, offset);
+      const date = addEventDays(startIso, offset);
 
       return {
         dayNumber: offset + 1,
         date,
-        label: `Dia ${offset + 1} - ${WEEKDAYS_PT[date.getUTCDay()]!}`,
-        departureTime: dto.departureTime,
-        returnTime: dto.returnTime,
+        label: buildEventDayLabel(offset + 1, date),
+        departureTime,
+        returnTime,
       };
     });
   }

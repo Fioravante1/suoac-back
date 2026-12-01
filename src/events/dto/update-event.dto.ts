@@ -35,19 +35,19 @@ export class UpdateEventDto {
   @IsString()
   @IsNotEmpty()
   @Length(2, 300)
-  address?: string;
+  address?: string | null;
 
   @IsOptional()
   @IsString()
   @IsNotEmpty()
   @Length(2, 100)
-  city?: string;
+  city?: string | null;
 
   @IsOptional()
   @IsString()
   @IsNotEmpty()
   @Length(2, 2)
-  state?: string;
+  state?: string | null;
 
   @IsOptional()
   @IsString()

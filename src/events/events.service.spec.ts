@@ -23,9 +23,9 @@ interface PrismaEvent {
   cancelledById: string | null;
   cancelledBy: { id: string; name: string } | null;
   venue: string;
-  address: string;
-  city: string;
-  state: string;
+  address: string | null;
+  city: string | null;
+  state: string | null;
   observations: string | null;
   circuitId: string;
   createdById: string;
@@ -87,9 +87,9 @@ function buildPrismaEvent(overrides: Partial<PrismaEvent> = {}): PrismaEvent {
     cancelledById: overrides.cancelledById ?? null,
     cancelledBy: overrides.cancelledBy ?? null,
     venue: overrides.venue ?? 'Salão Central',
-    address: overrides.address ?? 'Rua das Flores, 100',
-    city: overrides.city ?? 'São Paulo',
-    state: overrides.state ?? 'SP',
+    address: overrides.address === undefined ? 'Rua das Flores, 100' : overrides.address,
+    city: overrides.city === undefined ? 'São Paulo' : overrides.city,
+    state: overrides.state === undefined ? 'SP' : overrides.state,
     observations: overrides.observations ?? null,
     circuitId: overrides.circuitId ?? circuitId,
     createdById: overrides.createdById ?? userId,
@@ -426,6 +426,133 @@ describe('EventsService', () => {
       prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
 
       await expect(service.create(circuitId, buildUser(), dto)).rejects.toThrow(UnprocessableEntityException);
+    });
+  });
+
+  describe('create com days', () => {
+    const regional = 'REGIONAL_CONVENTION' as CreateEventDto['type'];
+
+    function buildDaysDto(overrides: Partial<CreateEventDto> = {}): CreateEventDto {
+      const {
+        date: _date,
+        departureTime: _departureTime,
+        returnTime: _returnTime,
+        ...base
+      } = buildCreateDto({ type: regional });
+
+      return {
+        ...base,
+        days: [
+          { date: '2026-07-12', departureTime: '07:00', returnTime: '17:00' },
+          { date: '2026-07-10', departureTime: '06:00', returnTime: '18:00' },
+        ],
+        ...overrides,
+      };
+    }
+
+    it('deve gravar os dias ordenados por data, com número e rótulo pela ordem', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.event.create.mockResolvedValue(buildPrismaEventWithDays() as never);
+
+      await service.create(circuitId, buildUser(), buildDaysDto());
+
+      expect(prismaMock.event.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            eventDays: {
+              create: [
+                {
+                  dayNumber: 1,
+                  date: new Date('2026-07-10T00:00:00Z'),
+                  label: 'Dia 1 - Sexta-feira',
+                  departureTime: '06:00',
+                  returnTime: '18:00',
+                },
+                {
+                  dayNumber: 2,
+                  date: new Date('2026-07-12T00:00:00Z'),
+                  label: 'Dia 2 - Domingo',
+                  departureTime: '07:00',
+                  returnTime: '17:00',
+                },
+              ],
+            },
+          }),
+        }),
+      );
+    });
+
+    it('deve ignorar date, endDate e horários do formato legado quando days vem', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.event.create.mockResolvedValue(buildPrismaEventWithDays() as never);
+      const dto = buildDaysDto({
+        date: '2026-12-01',
+        endDate: '2026-11-01',
+        departureTime: '01:00',
+        returnTime: '02:00',
+      });
+
+      await service.create(circuitId, buildUser(), dto);
+
+      expect(prismaMock.event.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            eventDays: {
+              create: [
+                expect.objectContaining({ date: new Date('2026-07-10T00:00:00Z'), departureTime: '06:00' }),
+                expect.objectContaining({ date: new Date('2026-07-12T00:00:00Z'), departureTime: '07:00' }),
+              ],
+            },
+          }),
+        }),
+      );
+    });
+
+    it('deve aceitar 1 dia numa assembleia', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.event.create.mockResolvedValue(buildPrismaEventWithDays() as never);
+      const dto = buildDaysDto({
+        type: 'ASSEMBLY',
+        days: [{ date: '2026-07-10', departureTime: '06:00', returnTime: '18:00' }],
+      });
+
+      await expect(service.create(circuitId, buildUser(), dto)).resolves.toBeDefined();
+    });
+
+    it('deve lançar UnprocessableEntityException quando a assembleia tem mais de 1 dia', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+
+      await expect(service.create(circuitId, buildUser(), buildDaysDto({ type: 'ASSEMBLY' }))).rejects.toThrow(
+        UnprocessableEntityException,
+      );
+      expect(prismaMock.event.create).not.toHaveBeenCalled();
+    });
+
+    it('deve lançar UnprocessableEntityException quando duas datas se repetem', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      const dto = buildDaysDto({
+        days: [
+          { date: '2026-07-10', departureTime: '06:00', returnTime: '18:00' },
+          { date: '2026-07-10', departureTime: '07:00', returnTime: '17:00' },
+        ],
+      });
+
+      await expect(service.create(circuitId, buildUser(), dto)).rejects.toThrow(UnprocessableEntityException);
+    });
+
+    it('deve gravar address, city e state como null quando o formulário envia só o local', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.event.create.mockResolvedValue(
+        buildPrismaEventWithDays({ address: null, city: null, state: null }) as never,
+      );
+      const { address: _address, city: _city, state: _state, ...withoutPlace } = buildDaysDto();
+
+      const result = await service.create(circuitId, buildUser(), withoutPlace);
+
+      expect(prismaMock.event.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ address: null, city: null, state: null }) }),
+      );
+      expect(result).toMatchObject({ address: null, city: null, state: null });
     });
   });
 
