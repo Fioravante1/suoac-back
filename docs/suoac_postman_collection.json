@@ -153,7 +153,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"currentPassword\": \"80275@Suoac\",\n  \"newPassword\": \"NovaSenha@123\"\n}"
+              "raw": "{\n  \"currentPassword\": \"80275@Suoac\",\n  \"newPassword\": \"NovaSenha@123\",\n  \"revokeOtherSessions\": true\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/change-password",
@@ -164,7 +164,27 @@
                 "auth",
                 "change-password"
               ]
-            }
+            },
+            "description": "Troca a propria senha (primeiro acesso ou troca voluntaria pelo menu da conta).\n\nrevokeOtherSessions e opcional e vale true por padrao: encerra as sessoes dos outros dispositivos e incrementa a versao da sessao. Com false, so a sessao atual recebe tokens novos.\n\n200: tokens novos + revokedSessionsCount e changedAt.\n401: sessao invalida ('Credenciais invalidas') ou senha atual errada (code INVALID_CURRENT_PASSWORD, com remainingAttempts).\n422: nova senha igual a atual (nao consome tentativa).\n429: 5 erros de senha atual em 15 minutos (code PASSWORD_CHANGE_LOCKED, com lockedUntil e retryAfterSeconds); durante o bloqueio nem a senha certa e aceita. Redefinir a senha pelo e-mail destrava.\n\nEnviamos um e-mail de aviso de seguranca ao usuario depois da troca voluntaria; na troca obrigatoria do primeiro acesso nao sai e-mail."
+          },
+          "response": []
+        },
+        {
+          "name": "Password Change Context",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/password-change-context",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "password-change-context"
+              ]
+            },
+            "description": "Dados da tela de troca voluntaria de senha: passwordChangedAt (null em contas antigas), otherActiveSessionsCount e lastOtherSessionAt (outras sessoes ativas, sem contar a atual), lockedUntil (null quando liberado) e remainingAttempts (0 a 5 na janela de 15 minutos). Exige JWT; qualquer papel."
           },
           "response": []
         },
