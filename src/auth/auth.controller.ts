@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
 import { CircuitSignupService } from './circuit-signup.service';
@@ -13,7 +13,11 @@ import { PasswordResetVerificationDto } from './dto/password-reset-verification.
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { RequestPasswordResetDto } from './dto/request-password-reset.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
-import type { AuthResponse } from './interfaces/auth-response.interface';
+import type {
+  AuthResponse,
+  ChangePasswordResponse,
+  PasswordChangeContextResponse,
+} from './interfaces/auth-response.interface';
 import { PasswordResetService } from './password-reset.service';
 
 @ApiTags('Auth')
@@ -53,8 +57,21 @@ export class AuthController {
     @CurrentUser('sub') userId: string,
     @Body() dto: ChangePasswordDto,
     @CurrentUser('extended') extended?: boolean,
-  ): Promise<AuthResponse> {
-    return this.authService.changePassword(userId, dto, extended === true);
+    @CurrentUser('sid') sessionId?: string,
+  ): Promise<ChangePasswordResponse> {
+    return this.authService.changePassword(userId, dto, extended === true, sessionId);
+  }
+
+  /**
+   * Alimenta a tela de troca voluntária: última alteração, outros dispositivos
+   * conectados e tentativas restantes antes do bloqueio.
+   */
+  @Get('password-change-context')
+  async getPasswordChangeContext(
+    @CurrentUser('sub') userId: string,
+    @CurrentUser('sid') sessionId?: string,
+  ): Promise<PasswordChangeContextResponse> {
+    return this.authService.getPasswordChangeContext(userId, sessionId);
   }
 
   /**

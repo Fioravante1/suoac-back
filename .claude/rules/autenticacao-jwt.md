@@ -18,7 +18,7 @@ paths:
 2. Requests autenticados enviam `Authorization: Bearer <accessToken>`
 3. `POST /auth/refresh` — acha a `Session` pelo `sid`, valida o hash e rotaciona os tokens só dessa sessão; token reutilizado derruba só ela
 4. `POST /auth/logout` — apaga só a `Session` do `sid` do access token (requer autenticacao)
-5. Redefinir ou trocar a senha apaga todas as `Session` do usuario e incrementa `sessionVersion`. Login limpa as vencidas e mantém no máximo 10 por usuario (as menos usadas caem)
+5. Redefinir a senha por e-mail apaga todas as `Session` do usuário e incrementa `sessionVersion`. Trocar a senha (`POST /auth/change-password`) faz o mesmo por padrão; com `revokeOtherSessions: false` a versão não muda, só a sessão atual é reemitida e as outras seguem válidas. A troca limita erros de senha atual a 5 em 15 min por usuário (`429 PASSWORD_CHANGE_LOCKED`). Login limpa as vencidas e mantém no máximo 10 por usuário (as menos usadas caem)
 
 ### Guards Globais (ordem de execução)
 1. **`JwtAuthGuard`** — Verifica Bearer token em TODAS as rotas.
