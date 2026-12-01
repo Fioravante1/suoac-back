@@ -37,6 +37,12 @@ interface ErrorResponseBody {
    * `field` segue apontando o primeiro, para quem só sabe ler um.
    */
   fields?: { field: string; message: string }[];
+  /** Tentativas de senha atual que restam na janela (SUC-125); acompanha o `401 INVALID_CURRENT_PASSWORD`. */
+  remainingAttempts?: number;
+  /** Fim do bloqueio da troca de senha, em ISO 8601 (SUC-125); acompanha o `429 PASSWORD_CHANGE_LOCKED`. */
+  lockedUntil?: string;
+  /** Segundos até o fim do bloqueio (SUC-125); acompanha o `429 PASSWORD_CHANGE_LOCKED`. */
+  retryAfterSeconds?: number;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -138,6 +144,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const code = res['code'];
     const fields = res['fields'];
     const invitation = res['invitation'];
+    const remainingAttempts = res['remainingAttempts'];
+    const lockedUntil = res['lockedUntil'];
+    const retryAfterSeconds = res['retryAfterSeconds'];
 
     return {
       statusCode: status,
@@ -152,6 +161,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
         ...(typeof code === 'string' && { code }),
         ...(isPlainObject(invitation) && { invitation }),
         ...(Array.isArray(fields) && { fields: fields as { field: string; message: string }[] }),
+        ...(typeof remainingAttempts === 'number' && { remainingAttempts }),
+        ...(typeof lockedUntil === 'string' && { lockedUntil }),
+        ...(typeof retryAfterSeconds === 'number' && { retryAfterSeconds }),
       },
     };
   }

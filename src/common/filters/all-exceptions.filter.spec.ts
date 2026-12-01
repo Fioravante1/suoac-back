@@ -160,6 +160,48 @@ describe('AllExceptionsFilter', () => {
       expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ field: expect.anything() }));
     });
 
+    it('deve repassar tentativas restantes, fim do bloqueio e tempo de espera da troca de senha', () => {
+      const exception = new HttpException(
+        {
+          statusCode: 429,
+          code: 'PASSWORD_CHANGE_LOCKED',
+          message: 'Muitas tentativas incorretas.',
+          error: 'Too Many Requests',
+          lockedUntil: '2026-12-01T15:10:00.000Z',
+          retryAfterSeconds: 600,
+          remainingAttempts: 0,
+        },
+        429,
+      );
+
+      const { reply } = catchException(filter, exception);
+
+      expect(reply.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lockedUntil: '2026-12-01T15:10:00.000Z',
+          retryAfterSeconds: 600,
+          remainingAttempts: 0,
+        }),
+      );
+    });
+
+    it('nao deve repassar tentativas restantes, bloqueio ou espera com tipo inesperado', () => {
+      const exception = new ConflictException({
+        statusCode: 409,
+        message: 'x',
+        error: 'Conflict',
+        remainingAttempts: '4',
+        lockedUntil: 123,
+        retryAfterSeconds: '600',
+      });
+
+      const { reply } = catchException(filter, exception);
+
+      expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ remainingAttempts: expect.anything() }));
+      expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ lockedUntil: expect.anything() }));
+      expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ retryAfterSeconds: expect.anything() }));
+    });
+
     it('nao deve deixar campos nao previstos vazarem para a resposta', () => {
       // O corpo de erro é contrato público: repassar o objeto inteiro faria
       // qualquer coisa anexada à exceção virar resposta sem ninguém decidir.
