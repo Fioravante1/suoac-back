@@ -158,6 +158,9 @@ model User {
   /// antes do registro e para quem foi criado sem aceite; ninguém é forçado a aceitar.
   termsAcceptedAt    DateTime? @map("terms_accepted_at")
   termsVersion       String?   @map("terms_version") @db.VarChar(10)
+  /// Momento da última troca ou redefinição de senha (SUC-125). Nulo em contas
+  /// anteriores ao registro: a tela omite a "última alteração" nesse caso.
+  passwordChangedAt  DateTime? @map("password_changed_at")
 
   circuitId String  @map("circuit_id") @db.Uuid
   circuit   Circuit @relation(fields: [circuitId], references: [id], onDelete: Cascade)
@@ -168,17 +171,18 @@ model User {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  accounts              Account[]
-  cancelledEvents       Event[]                   @relation("EventCancelledBy")
-  createdEvents         Event[]                   @relation("EventCreatedBy")
-  registeredPassengers  EventPassenger[]          @relation("RegisteredBy")
-  registeredPayments    Payment[]                 @relation("PaymentRegisteredBy")
-  registeredExpenses    Expense[]                 @relation("ExpenseRegisteredBy")
-  finalizedLists        CongregationEventStatus[] @relation("FinalizedBy")
-  createdInvitations    Invitation[]              @relation("InvitationCreatedBy")
-  passwordResetRequests PasswordResetRequest[]
-  auditLogs             AuditLog[]
-  sessions              Session[]
+  accounts               Account[]
+  cancelledEvents        Event[]                   @relation("EventCancelledBy")
+  createdEvents          Event[]                   @relation("EventCreatedBy")
+  registeredPassengers   EventPassenger[]          @relation("RegisteredBy")
+  registeredPayments     Payment[]                 @relation("PaymentRegisteredBy")
+  registeredExpenses     Expense[]                 @relation("ExpenseRegisteredBy")
+  finalizedLists         CongregationEventStatus[] @relation("FinalizedBy")
+  createdInvitations     Invitation[]              @relation("InvitationCreatedBy")
+  passwordResetRequests  PasswordResetRequest[]
+  passwordChangeAttempts PasswordChangeAttempt[]
+  auditLogs              AuditLog[]
+  sessions               Session[]
 
   @@index([circuitId])
   @@index([congregationId])
@@ -521,6 +525,20 @@ model PasswordResetRequest {
   /// data. Mesmo motivo do `@@index([createdAt])` em `AuditLog`.
   @@index([createdAt])
   @@map("password_reset_requests")
+}
+
+/// Tentativas de troca de senha com a senha atual errada (SUC-125). Sustenta o
+/// limite de 5 erros em 15 minutos por usuário, sem Redis: o bloqueio é a contagem
+/// de linhas na janela. Sucesso e redefinição por e-mail apagam as linhas do usuário.
+model PasswordChangeAttempt {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@map("password_change_attempts")
 }
 
 /// Rascunhos de autocadastro de circuito (SUC-37).

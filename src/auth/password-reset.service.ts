@@ -166,10 +166,13 @@ export class PasswordResetService {
         data: {
           passwordHash,
           mustChangePassword: false,
+          passwordChangedAt: new Date(),
           sessionVersion: { increment: 1 },
         },
       }),
       this.prisma.client.session.deleteMany({ where: { userId } }),
+      // Redefinir pelo e-mail é a saída do bloqueio da troca voluntária (SUC-125).
+      this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId } }),
       this.prisma.client.passwordResetRequest.update({
         where: { id: request.id },
         data: { usedAt: new Date() },

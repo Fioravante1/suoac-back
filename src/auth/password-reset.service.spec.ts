@@ -329,10 +329,19 @@ describe('PasswordResetService', () => {
         data: {
           passwordHash: 'novo-hash',
           mustChangePassword: false,
+          passwordChangedAt: expect.any(Date) as Date,
           sessionVersion: { increment: 1 },
         },
       });
       expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
+    });
+
+    it('deve limpar as tentativas de senha errada para destravar a troca voluntaria', async () => {
+      prismaMock.passwordResetRequest.findUnique.mockResolvedValue(buildRequestRow());
+
+      await service.resetPassword(dto);
+
+      expect(prismaMock.passwordChangeAttempt.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
     });
 
     it('deve marcar o token como utilizado', async () => {
