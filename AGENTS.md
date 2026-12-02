@@ -35,7 +35,7 @@ automaticamente, **abra e leia** os arquivos aplicáveis antes de escrever códi
 | Regra (`.claude/rules/`) | Vale para |
 | - | - |
 | `arquitetura.md` | `src/**` |
-| `prisma-e-banco.md` | `prisma/**`, `src/prisma/**`, `prisma.config.ts`, `scripts/**`, `railway.toml`, `src/generated/**` |
+| `prisma-e-banco.md` | `prisma/**`, `src/prisma/**`, `prisma.config.ts`, `scripts/**`, `Dockerfile`, `src/generated/**` |
 | `api-rest.md` | controllers, DTOs, interfaces de resposta |
 | `swagger.md` | controllers e DTOs |
 | `logging.md` | services, `src/common/logger/**`, `src/main.ts` |

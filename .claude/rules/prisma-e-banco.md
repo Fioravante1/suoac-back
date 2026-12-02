@@ -1,12 +1,12 @@
 ---
 trigger: model_decision
-description: Quando criar ou editar schemas, migrations ou queries do Prisma em prisma/**, src/prisma/**, prisma.config.ts, scripts/**, railway.toml ou src/generated/**
+description: Quando criar ou editar schemas, migrations ou queries do Prisma em prisma/**, src/prisma/**, prisma.config.ts, scripts/**, Dockerfile ou src/generated/**
 paths:
   - "prisma/**"
   - "src/prisma/**"
   - "prisma.config.ts"
   - "scripts/**"
-  - "railway.toml"
+  - "Dockerfile"
   - "src/generated/**"
 ---
 
@@ -33,11 +33,13 @@ O Prisma v7 gera os tipos do cliente com a anotação `@ts-nocheck`, o que polui
 
 ### Migrations no deploy (expand-and-contract)
 
-O deploy aplica as migrations pendentes **automaticamente**, via `preDeployCommand` no `railway.toml`
-(`npx prisma migrate deploy`). Roda num container separado, **antes** de a nova versão receber tráfego;
-se a migration falhar, o Railway aborta o deploy e a versão anterior continua servindo.
+O deploy aplica as migrations pendentes **automaticamente**. O `Dockerfile` sobe o container por
+`scripts/docker-entrypoint.sh`, que roda `npx prisma migrate deploy` antes de iniciar a API. O Coolify faz
+rolling update: o container novo migra e sobe enquanto o antigo continua servindo, e só recebe tráfego
+depois de passar no healthcheck. Se a migration falhar, o processo sai antes de a API escutar, o
+healthcheck não passa e o Coolify mantém a versão anterior no ar.
 
-**Isso muda como se escreve migration, e é a regra mais importante desta seção:** o pre-deploy roda
+**Isso muda como se escreve migration, e é a regra mais importante desta seção:** a migration roda
 enquanto a versão **antiga** da aplicação ainda está no ar. Toda migration precisa ser compatível com o
 código anterior, não só com o novo.
 
@@ -53,8 +55,17 @@ código anterior, não só com o novo.
 
 Outras regras:
 
-- **Nunca aplique migration no boot da aplicação.** Com várias instâncias elas competem; uma falha
-  deixa o processo em crash-loop em vez de abortar um deploy; e o healthcheck passa a depender do banco.
+- **Migration roda uma vez por container, nunca a cada boot.** O `docker-entrypoint.sh` grava uma marca
+  no disco do container depois do `migrate deploy`, e o reinício do mesmo container (crash, reboot da
+  VPS) pula a migration. Sem a marca, depois de um deploy que falhou numa migration, o banco fica com
+  ela registrada como falha, o `migrate deploy` recusa com P3009 e o container que está no ar não volta
+  de um reinício. Um deploy sempre cria container novo, sem a marca.
+- **Migration nunca entra no código da aplicação** (`main.ts`, `onModuleInit`): ali ela rodaria a cada
+  boot, com o problema acima.
+- **Não use o pre-deployment command do Coolify para migration.** Ele roda com `docker exec` no container
+  **antigo**, que tem a pasta de migrations da versão anterior, e é pulado quando não há container no ar.
+- Com mais de uma instância subindo ao mesmo tempo, o Prisma serializa o `migrate deploy` por advisory
+  lock no Postgres: a segunda execução espera (até 10 s) e encontra tudo aplicado.
 - **`migrate deploy` em ambiente remoto, nunca `migrate dev`.** O segundo cria migration, usa shadow
   database e pode resetar o banco.
 - **Migrations usam `DIRECT_URL`**, a conexão direta do Neon — não o pooler. O `prisma.config.ts` já
@@ -71,12 +82,16 @@ avisado:
    padrão. Com o limite, a migration falha com `canceling statement due to lock timeout`, o deploy aborta
    e a versão anterior segue servindo. Vale só para o CLI do Prisma; o runtime monta a própria conexão em
    `PrismaService`.
-2. **`preDeployTimeoutSeconds = 600`** (`railway.toml`), como teto do tempo total — cobre o que o
-   `lock_timeout` não pega: migration realmente longa, rede ruim, provedor lento.
+2. **Janela do healthcheck do Coolify**, de cerca de 600 s (start period de 15 s mais 60 tentativas a cada
+   10 s), como teto do tempo total — cobre o que o `lock_timeout` não pega: migration realmente longa,
+   rede ruim, provedor lento. A configuração vive em cada app do Coolify, não no repositório. Passado o
+   teto, o Coolify descarta o container novo e a versão anterior segue servindo; se a migration foi
+   interrompida no meio, ela fica registrada como falha e exige `prisma migrate resolve` antes do próximo
+   deploy.
 
 `statement_timeout` **não** é definido de propósito: ele mataria no meio uma migration legitimamente
-longa, como criação de índice grande ou backfill. O teto de tempo é do `preDeployTimeoutSeconds`, não de
-um limite por statement.
+longa, como criação de índice grande ou backfill. O teto de tempo é da janela do healthcheck, não de um
+limite por statement.
 
 ### Seed
 - O seed é configurado em `prisma.config.ts` (campo `migrations.seed`), **não** no `package.json`.
