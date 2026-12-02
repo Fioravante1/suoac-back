@@ -2,6 +2,24 @@ import type { IncomingMessage } from 'http';
 import * as crypto from 'crypto';
 import type { Params } from 'nestjs-pino';
 
+const HEALTHCHECK_PATH = '/health';
+
+/** O que o filtro de log lê da requisição. `originalUrl` é preenchido pelo middie, o middleware do Fastify. */
+type RequestUrl = Pick<IncomingMessage, 'url'> & { originalUrl?: string };
+
+/**
+ * Diz se a requisição é o healthcheck, que o Coolify chama a cada 10 s e não tem valor no log.
+ *
+ * Lê `originalUrl` antes de `url`: o Nest registra o middleware do pino-http no Fastify pelo middie, com o padrão
+ * `*path`, e o middie remove de `req.url` o trecho casado enquanto o middleware roda. Ali o pino-http enxerga
+ * `req.url === '/'`, e um filtro só por `url` nunca dispara.
+ */
+export function isHealthcheckRequest(req: RequestUrl): boolean {
+  const url = req.originalUrl ?? req.url ?? '';
+  const [path] = url.split('?');
+  return path === HEALTHCHECK_PATH;
+}
+
 export function getLoggerConfig(): Params {
   const isDevelopment = !process.env.NODE_ENV || process.env.NODE_ENV === 'development';
   const level = process.env.LOG_LEVEL ?? (isDevelopment ? 'debug' : 'info');
@@ -69,7 +87,7 @@ export function getLoggerConfig(): Params {
         }),
       },
       autoLogging: {
-        ignore: (req: IncomingMessage) => req.url === '/health',
+        ignore: isHealthcheckRequest,
       },
     },
   };
