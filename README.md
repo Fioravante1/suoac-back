@@ -58,10 +58,11 @@ A API estará disponível em: `http://localhost:8080`
 
 ## 🗄️ Banco de Dados — Operações por Ambiente
 
-> **Migrations em staging e produção são aplicadas pelo deploy, automaticamente.** O `railway.toml`
-> define `preDeployCommand = ["npx prisma migrate deploy"]`, que roda **antes** de a nova versão receber
-> tráfego. Se a migration falhar, o deploy é abortado e a versão anterior continua servindo. Os comandos
-> manuais abaixo seguem valendo para desenvolvimento e para situação excepcional — não para o dia a dia.
+> **Migrations em staging e produção são aplicadas pelo deploy, automaticamente.** O container sobe por
+> `scripts/docker-entrypoint.sh`, que roda `npx prisma migrate deploy` **antes** de a API escutar, e a nova
+> versão só recebe tráfego depois de passar no healthcheck. Se a migration falhar, o deploy é abortado e a
+> versão anterior continua servindo. Os comandos manuais abaixo seguem valendo para desenvolvimento e para
+> situação excepcional — não para o dia a dia.
 
 Todas as operações de banco são feitas através do script unificado `scripts/db.sh`, com aliases no `package.json`:
 
@@ -71,8 +72,8 @@ Todas as operações de banco são feitas através do script unificado `scripts/
 |----------|-------|----------------|-----------|
 | `dev` | Docker local `:5432` | `.env` | Desenvolvimento local |
 | `test` | Docker local `:5433` | `.env.test` | Testes E2E (isolado) |
-| `staging` | Neon (pooler) | `.env.staging` | Homologação Railway |
-| `prod` | Neon (pooler) | `.env.production` | Produção Railway |
+| `staging` | Neon (pooler) | `.env.staging` | Homologação (VPS, Coolify) |
+| `prod` | Neon (pooler) | `.env.production` | Produção (VPS, Coolify) |
 
 ### Comandos
 
@@ -114,33 +115,44 @@ docker compose down                                       # Para o banco de dev
 docker compose -f docker-compose.test.yml down             # Para o banco de testes
 ```
 
-## 🚂 Deploy (Railway)
+## 🚀 Deploy (Coolify na VPS)
 
-O projeto roda no [Railway](https://railway.app/) com dois environments conectados a branches do Git:
+A API roda numa VPS gerenciada pelo [Coolify](https://coolify.io/), com um app por ambiente, cada um
+ligado a uma branch do Git:
 
-| Environment | Branch | `NODE_ENV` | Swagger | Logs |
-|-------------|--------|------------|---------|------|
-| **production** | `main` | `production` | Desabilitado | JSON (stdout) |
-| **homologacao** | `develop` | `staging` | Habilitado (`/api/docs`) | JSON (stdout) |
+| Ambiente | Branch | Domínio | `NODE_ENV` | Swagger | Logs |
+|----------|--------|---------|------------|---------|------|
+| **production** | `main` | `api.suoac.com` | `production` | Desabilitado | JSON (stdout) |
+| **staging** | `develop` | `api-staging.suoac.com` | `staging` | Habilitado (`/api/docs`) | JSON (stdout) |
+
+O fluxo de um deploy:
+
+1. Um push na branch dispara o webhook do GitHub, e o Coolify faz o build do `Dockerfile` na própria VPS.
+2. O container novo sobe ao lado do antigo (rolling update) e aplica as migrations pendentes.
+3. O Coolify espera o healthcheck (`GET /health`) passar. Só então o proxy (Traefik) passa a mandar
+   tráfego para o container novo, e o antigo é desligado.
+4. Se o container novo não passar no healthcheck, ele é descartado e o antigo continua servindo.
 
 ### Migrations no deploy
 
-O `railway.toml` é config-as-code e **sobrescreve** o que estiver no dashboard:
-
-```toml
-[deploy]
-preDeployCommand = ["npx prisma migrate deploy"]
-```
+O `CMD` do `Dockerfile` roda `scripts/docker-entrypoint.sh`, que aplica as migrations antes de iniciar a
+API:
 
 | Aspecto | Comportamento |
 |---------|---------------|
-| Quando roda | Entre o build e o deploy, em container separado, antes de receber tráfego |
-| Se falhar | O deploy **não prossegue**; a versão anterior continua servindo |
+| Quando roda | No primeiro start do container novo, antes de a API escutar e enquanto o antigo ainda serve |
+| Se falhar | O processo sai, o healthcheck não passa e o Coolify mantém a versão anterior no ar |
+| Reinício | O reinício do mesmo container (crash, reboot da VPS) **pula** a migration: o script grava uma marca no disco do container depois de aplicar |
 | Conexão | `DIRECT_URL` (conexão direta do Neon), resolvida pelo `prisma.config.ts` — nunca o pooler |
 | Comando | `migrate deploy`: aplica o que está pendente, sem criar migration e sem shadow database |
 | Idempotência | Deploy sem migration pendente responde "No pending migrations to apply" e segue |
 
-**Consequência que muda como se escreve migration:** o pre-deploy roda enquanto a versão **antiga** ainda
+O reinício pula a migration por segurança: depois de um deploy que falhou numa migration, o banco fica com
+ela registrada como falha, e um novo `migrate deploy` recusaria com P3009 — o container que estava servindo
+não voltaria. O pre-deployment command do Coolify **não** serve para migration: ele roda no container
+antigo, que tem a pasta de migrations da versão anterior.
+
+**Consequência que muda como se escreve migration:** a migration roda enquanto a versão **antiga** ainda
 está no ar, então toda migration precisa ser compatível com o código anterior. Mudança destrutiva
 (remover ou renomear coluna, trocar tipo, tornar `NOT NULL`) exige dois deploys — expand e depois
 contract. A regra completa está em [`.claude/rules/prisma-e-banco.md`](./.claude/rules/prisma-e-banco.md).
@@ -151,7 +163,7 @@ ninguém é avisado:
 | Camada | Onde | Papel |
 |--------|------|-------|
 | `lock_timeout = 15s` | `prisma.config.ts` | Primeira linha: a migration desiste quando está esperando um lock, que é a causa comum. Falha com `canceling statement due to lock timeout` |
-| `preDeployTimeoutSeconds = 600` | `railway.toml` | Teto do tempo total: migration longa, rede ruim, provedor lento |
+| Janela do healthcheck (~600 s) | App no Coolify | Teto do tempo total: migration longa, rede ruim, provedor lento. Start period de 15 s mais 60 tentativas a cada 10 s |
 
 `statement_timeout` não é definido de propósito — mataria no meio uma migration legitimamente longa
 (índice grande, backfill). O `lock_timeout` vale apenas para o CLI do Prisma; a aplicação em runtime monta
@@ -166,16 +178,17 @@ develop  ← desenvolvimento e homologação
 ```
 
 1. Desenvolva na branch `develop` (ou feature branches mergeadas em `develop`)
-2. O Railway faz deploy automático de `develop` no environment de homologação
+2. O Coolify faz deploy automático de `develop` no ambiente de staging
 3. Após validação, abra PR de `develop` → `main`
 4. O merge dispara deploy automático em produção
 
-### Configuração no Railway
+### Configuração no Coolify
 
-Cada environment deve ter suas próprias env vars configuradas no dashboard:
+Cada app tem suas próprias variáveis de ambiente, marcadas como **só de runtime**: elas não entram no
+build da imagem.
 - `DATABASE_URL`, `DIRECT_URL` — URLs do banco (Neon ou outro PostgreSQL)
 - `NODE_ENV` — `staging` ou `production`
-- `PORT` — porta da API (Railway injeta automaticamente)
+- `PORT` — porta da API: `8080`, a mesma que o app expõe no Coolify
 - `PASSWORD_PEPPER`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ENCRYPTION_KEY` — secrets (gerar valores únicos por environment)
 - `LOG_LEVEL` — nível de log (recomendado: `info` para ambos)
 - `ALLOWED_ORIGINS` — origens CORS (comma-separated, ex: `https://suoac.example.com`)
@@ -185,11 +198,11 @@ Cada environment deve ter suas próprias env vars configuradas no dashboard:
 - `PASSWORD_RESET_MAX_PER_HOUR` — solicitações de recuperação de senha por hora, por e-mail (default: `3`)
 - `CIRCUIT_SIGNUP_MAX_PER_HOUR` — tentativas de autocadastro de circuito por hora, por e-mail (default: `5`)
 
-Fora do Railway, usadas apenas pelo seed de produção (`npm run db:seed:prod`, em `prisma/seeds/prod.ts`): `ADMIN_EMAIL` e `ADMIN_PASSWORD`, que criam o primeiro coordenador. Sem elas o seed cai em valores de fallback e avisa no console.
+Fora do Coolify, usadas apenas pelo seed de produção (`npm run db:seed:prod`, em `prisma/seeds/prod.ts`): `ADMIN_EMAIL` e `ADMIN_PASSWORD`, que criam o primeiro coordenador. Sem elas o seed cai em valores de fallback e avisa no console.
 
-A relação completa de variáveis, com comentários explicando cada uma, está no `.env.example`. Os arquivos por ambiente (`.env`, `.env.test`, `.env.staging`, `.env.production`) são locais e git-ignored: servem para rodar CLI e scripts contra cada banco, e **não** reproduzem os segredos que vivem no Railway.
+A relação completa de variáveis, com comentários explicando cada uma, está no `.env.example`. Os arquivos por ambiente (`.env`, `.env.test`, `.env.staging`, `.env.production`) são locais e git-ignored: servem para rodar CLI e scripts contra cada banco, e **não** reproduzem os segredos que vivem no Coolify.
 
-O arquivo `railway.toml` na raiz configura health check (`/health`), política de restart e timeout.
+O healthcheck de cada app é configurado no Coolify: `GET /health` em `127.0.0.1:8080`. O host precisa ser `127.0.0.1`, não `localhost`: o `wget` da imagem Alpine resolve `localhost` para `::1`, e a API escuta só em IPv4 (`0.0.0.0`).
 
 ## 📖 Documentação da API (Swagger)
 
@@ -209,7 +222,7 @@ O backend implementa múltiplas camadas de segurança para produção:
 
 - **CORS**: Origens controladas via `ALLOWED_ORIGINS`. Em dev, aceita `localhost` com qualquer porta. Em staging/prod, fail-closed (sem origins configuradas = nenhuma permitida).
 - **Helmet**: Security headers (X-Content-Type-Options, X-Frame-Options, etc.) habilitados em todos os ambientes. CSP habilitado apenas em produção (desabilitado em dev/staging para permitir Swagger UI).
-- **Rate Limiting**: Limite de requests por IP/minuto via `RATE_LIMIT_MAX` (default: 100). `trustProxy: true` para funcionar atrás de reverse proxy (Railway). **Ressalva conhecida:** o frontend é um BFF e chama a API pelo próprio servidor, então todo o tráfego vindo dele compartilha um único IP — e, portanto, um único balde. Rastreado no card SUC-47.
+- **Rate Limiting**: Limite de requests por IP/minuto via `RATE_LIMIT_MAX` (default: 100). `trustProxy: true` para funcionar atrás de reverse proxy (o Traefik do Coolify). A porta da API **não** é publicada no host: só o Traefik a alcança, então um cliente não consegue forjar o `X-Forwarded-For`. **Ressalva conhecida:** o frontend é um BFF e chama a API pelo próprio servidor, então todo o tráfego vindo dele compartilha um único IP — e, portanto, um único balde. Rastreado no card SUC-47.
 - **Filtro Global de Exceções**: Erros do Prisma (P2002, P2003, P2025) mapeados para HTTP status codes adequados. Stacktraces nunca expostos ao client.
 
 ### Recuperação de senha
