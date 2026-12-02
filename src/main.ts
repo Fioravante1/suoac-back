@@ -61,8 +61,11 @@ async function bootstrap(): Promise<void> {
   // BFF e chama a API pelo próprio servidor, então toda solicitação chega pelo
   // mesmo IP. Um limite de 10/min ali bloquearia usuários legítimos uns pelos
   // outros sem proteger ninguém. A defesa daquele fluxo é o limite persistente
-  // por e-mail, em PasswordResetService. Ver card SUC-47.
-  const authThrottledPaths = new Set(['/auth/login', '/auth/refresh', '/auth/change-password']);
+  // por e-mail, em PasswordResetService. Ver card SUC-47. O mesmo vale para
+  // `/auth/change-password` (SUC-125): a defesa é o limite persistente por usuário
+  // (5 erros de senha atual em 15 min, `PasswordChangeAttempt`), e um limite por IP
+  // atrás do BFF só travaria usuários legítimos uns pelos outros.
+  const authThrottledPaths = new Set(['/auth/login', '/auth/refresh']);
   fastifyInstance.addHook('onRequest', async (request, reply) => {
     const path = request.url.split('?')[0];
     if (path && authThrottledPaths.has(path)) {

@@ -1,3 +1,4 @@
+import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException, Logger } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client';
 import type { FastifyReply } from 'fastify';
@@ -36,10 +37,33 @@ interface ErrorResponseBody {
    * `field` segue apontando o primeiro, para quem só sabe ler um.
    */
   fields?: { field: string; message: string }[];
+  /** Tentativas de senha atual que restam na janela (SUC-125); acompanha o `401 INVALID_CURRENT_PASSWORD`. */
+  remainingAttempts?: number;
+  /** Fim do bloqueio da troca de senha, em ISO 8601 (SUC-125); acompanha o `429 PASSWORD_CHANGE_LOCKED`. */
+  lockedUntil?: string;
+  /** Segundos até o fim do bloqueio (SUC-125); acompanha o `429 PASSWORD_CHANGE_LOCKED`. */
+  retryAfterSeconds?: number;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const TOO_MANY_REQUESTS_MESSAGE = 'Muitas requisições em pouco tempo. Aguarde um instante e tente novamente.';
+
+/**
+ * Erro que já traz o próprio status 4xx em `statusCode`, como os do Fastify e dos plugins
+ * dele: o `@fastify/rate-limit` lança um `Error` comum com `statusCode: 429`. Só os 4xx são
+ * aceitos; um 5xx segue genérico, para não expor detalhe interno.
+ */
+function isClientErrorWithStatus(exception: unknown): exception is Error & { statusCode: number } {
+  if (!(exception instanceof Error)) {
+    return false;
+  }
+
+  const { statusCode } = exception as { statusCode?: unknown };
+
+  return typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 500;
 }
 
 @Catch()
@@ -75,9 +99,32 @@ export class AllExceptionsFilter implements ExceptionFilter {
       };
     }
 
+    if (isClientErrorWithStatus(exception)) {
+      return this.handleClientErrorWithStatus(exception);
+    }
+
     return {
       statusCode: 500,
       body: { statusCode: 500, message: 'Erro interno do servidor', error: 'Internal Server Error' },
+    };
+  }
+
+  /**
+   * Erros 4xx que chegam fora da hierarquia do Nest, vindos do Fastify e dos plugins dele.
+   * Sem este caminho, a requisição barrada pelo limite (`@fastify/rate-limit`) respondia
+   * 500 "Erro interno do servidor" em vez de 429. A mensagem do plugin vem em inglês e
+   * chega ao usuário, então o 429 ganha texto próprio.
+   */
+  private handleClientErrorWithStatus(exception: Error & { statusCode: number }): {
+    statusCode: number;
+    body: ErrorResponseBody;
+  } {
+    const status = exception.statusCode;
+    const message = status === 429 ? TOO_MANY_REQUESTS_MESSAGE : exception.message;
+
+    return {
+      statusCode: status,
+      body: { statusCode: status, message, error: STATUS_CODES[status] ?? 'Client Error' },
     };
   }
 
@@ -97,6 +144,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const code = res['code'];
     const fields = res['fields'];
     const invitation = res['invitation'];
+    const remainingAttempts = res['remainingAttempts'];
+    const lockedUntil = res['lockedUntil'];
+    const retryAfterSeconds = res['retryAfterSeconds'];
 
     return {
       statusCode: status,
@@ -111,6 +161,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
         ...(typeof code === 'string' && { code }),
         ...(isPlainObject(invitation) && { invitation }),
         ...(Array.isArray(fields) && { fields: fields as { field: string; message: string }[] }),
+        ...(typeof remainingAttempts === 'number' && { remainingAttempts }),
+        ...(typeof lockedUntil === 'string' && { lockedUntil }),
+        ...(typeof retryAfterSeconds === 'number' && { retryAfterSeconds }),
       },
     };
   }

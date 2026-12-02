@@ -153,7 +153,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"currentPassword\": \"80275@Suoac\",\n  \"newPassword\": \"NovaSenha@123\"\n}"
+              "raw": "{\n  \"currentPassword\": \"80275@Suoac\",\n  \"newPassword\": \"NovaSenha@123\",\n  \"revokeOtherSessions\": true\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/change-password",
@@ -164,7 +164,27 @@
                 "auth",
                 "change-password"
               ]
-            }
+            },
+            "description": "Troca a propria senha (primeiro acesso ou troca voluntaria pelo menu da conta).\n\nrevokeOtherSessions e opcional e vale true por padrao: encerra as sessoes dos outros dispositivos e incrementa a versao da sessao. Com false, so a sessao atual recebe tokens novos.\n\n200: tokens novos + revokedSessionsCount e changedAt.\n401: sessao invalida ('Credenciais invalidas') ou senha atual errada (code INVALID_CURRENT_PASSWORD, com remainingAttempts).\n422: nova senha igual a atual (nao consome tentativa).\n429: 5 erros de senha atual em 15 minutos (code PASSWORD_CHANGE_LOCKED, com lockedUntil e retryAfterSeconds); durante o bloqueio nem a senha certa e aceita. Redefinir a senha pelo e-mail destrava.\n\nEnviamos um e-mail de aviso de seguranca ao usuario depois da troca voluntaria; na troca obrigatoria do primeiro acesso nao sai e-mail."
+          },
+          "response": []
+        },
+        {
+          "name": "Password Change Context",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/auth/password-change-context",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "auth",
+                "password-change-context"
+              ]
+            },
+            "description": "Dados da tela de troca voluntaria de senha: passwordChangedAt (null em contas antigas), otherActiveSessionsCount e lastOtherSessionAt (outras sessoes ativas, sem contar a atual), lockedUntil (null quando liberado) e remainingAttempts (0 a 5 na janela de 15 minutos). Exige JWT; qualquer papel."
           },
           "response": []
         },
@@ -457,7 +477,8 @@
                 "circuits",
                 "me"
               ]
-            }
+            },
+            "description": "Circuito do usuário logado, para os quatro papéis. Além de id, name, city, state, createdAt e updatedAt, traz congregationCount (congregações ativas do circuito) e assistants (lista de { id, name } dos usuários ativos com papel CIRCUIT_ASSISTANT, do mais antigo ao mais novo; [] sem assistente ativo e sempre [] para os papéis da congregação). Respostas: 200; 401 sem sessão; 404 circuito não encontrado."
           },
           "response": []
         },
@@ -541,6 +562,26 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Resumo do circuito",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/circuits/{{circuitId}}/summary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "circuits",
+                "{{circuitId}}",
+                "summary"
+              ]
+            },
+            "description": "Somente coordenador/assistente do circuito. 200: activeCongregationCount, activeCoordinatorCount, pendingInvitationCount. 400 UUID inválido; 401 sem sessão; 403 sem permissão; 404 circuito inexistente."
+          },
+          "response": []
         }
       ]
     },
@@ -577,7 +618,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Acesso restrito a CIRCUIT_COORDINATOR e CIRCUIT_ASSISTANT; papéis da congregação recebem 403. A leitura da própria congregação continua disponível por GET /congregations/:id."
           },
           "response": []
         },
@@ -612,7 +654,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Acesso restrito a CIRCUIT_COORDINATOR e CIRCUIT_ASSISTANT; papéis da congregação recebem 403. A leitura da própria congregação continua disponível por GET /congregations/:id."
           },
           "response": []
         },
@@ -669,7 +712,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Acesso restrito a CIRCUIT_COORDINATOR e CIRCUIT_ASSISTANT; papéis da congregação recebem 403. A leitura da própria congregação continua disponível por GET /congregations/:id."
           },
           "response": []
         },
@@ -693,7 +737,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Acesso restrito a CIRCUIT_COORDINATOR e CIRCUIT_ASSISTANT; papéis da congregação recebem 403. A leitura da própria congregação continua disponível por GET /congregations/:id."
           },
           "response": []
         }
@@ -729,6 +774,7 @@
                 "value": "application/json"
               }
             ],
+            "description": "Cria o evento em rascunho (DRAFT), com os dias. `date`, `endDate` (obrigatório no congresso regional, opcional em `OTHER`), `registrationDeadline` e `paymentDeadline` são datas no formato AAAA-MM-DD; outro formato, ou data que não existe, responde 400.\n\nO prazo vale até o fim do dia em São Paulo: `\"registrationDeadline\": \"2026-06-01\"` é gravado e devolvido como `2026-06-02T02:59:59.999Z`, o último instante de 01/06 lá (SUC-127).\n\n`type` aceita `ASSEMBLY` (1 dia), `REGIONAL_CONVENTION` (um dia por data, de `date` a `endDate`) e `OTHER` (1 dia, ou um por data se vier `endDate`, no máximo 7 dias, senão 422); outro valor responde 400. Na inscrição, `dayIds` é obrigatório só quando o evento tem mais de um dia ativo; com um só, o dia é escolhido sozinho (SUC-101).\n\nFormato novo (SUC-112): `days` (1 a 14 itens `{ date, departureTime, returnTime }`, datas únicas, gravadas ordenadas por data) no lugar de `date`/`endDate`/horários, que seguem valendo para o v1. Com `days`, `ASSEMBLY` exige exatamente 1 dia (422), e data repetida responde 422. `address`, `city` e `state` são opcionais (a resposta os devolve `null` quando faltam); `venue` segue obrigatório. Exemplo do corpo: `{ \"title\": \"Congresso\", \"type\": \"REGIONAL_CONVENTION\", \"ticketPrice\": 40, \"registrationDeadline\": \"2026-10-12\", \"paymentDeadline\": \"2026-10-19\", \"venue\": \"Salão de Assembleias\", \"days\": [{ \"date\": \"2026-10-23\", \"departureTime\": \"06:30\", \"returnTime\": \"18:30\" }] }`.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"title\": \"Assembleia SP 2026\",\n  \"type\": \"ASSEMBLY\",\n  \"ticketPrice\": 25.00,\n  \"registrationDeadline\": \"2026-06-01\",\n  \"paymentDeadline\": \"2026-06-15\",\n  \"venue\": \"Salão Central\",\n  \"address\": \"Rua das Flores, 100\",\n  \"city\": \"São Paulo\",\n  \"state\": \"SP\",\n  \"date\": \"2026-07-10\",\n  \"departureTime\": \"06:00\",\n  \"returnTime\": \"18:00\"\n}"
@@ -758,6 +804,7 @@
           "request": {
             "method": "GET",
             "header": [],
+            "description": "Eventos do circuito, paginados, do criado por último ao primeiro. Cada evento traz `days`, no formato do detalhe e ordenados por dayNumber, inclusive os dias cancelados (status CANCELLED); evento sem dias vem com `days: []` (SUC-122). Filtro opcional `?status=`; sem ele, papéis da congregação não veem rascunhos.",
             "url": {
               "raw": "{{baseUrl}}/circuits/:circuitId/events?page=1&limit=20",
               "host": [
@@ -789,10 +836,38 @@
           "response": []
         },
         {
+          "name": "Get Current Event by Circuit",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Evento atual do circuito pela regra do evento padrão (SUC-120): 1) OPEN de primeiro dia mais cedo; 2) CLOSED que ainda tem dia hoje ou depois (fuso America/Sao_Paulo); 3) DRAFT atualizado por último, só para papéis do circuito. 200 com o evento e os dias; 204 sem corpo quando o circuito não tem evento atual.",
+            "url": {
+              "raw": "{{baseUrl}}/circuits/:circuitId/events/current",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "circuits",
+                ":circuitId",
+                "events",
+                "current"
+              ],
+              "variable": [
+                {
+                  "key": "circuitId",
+                  "value": "{{circuitId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
           "name": "Get Event by ID",
           "request": {
             "method": "GET",
             "header": [],
+            "description": "Detalhe do evento, com os dias. `publishedAt` é quando as inscrições abriram (a publicação do rascunho) e `registrationClosedAt`, quando encerraram: o encerramento manual ou, pelo ciclo de vida, o próprio prazo. Os dois vêm `null` enquanto não aconteceram e em evento antigo sem registro. Os mesmos campos saem na listagem, no evento atual e nas respostas de edição e troca de status (SUC-126).",
             "url": {
               "raw": "{{baseUrl}}/events/:id",
               "host": [
@@ -816,7 +891,7 @@
           "name": "Update Event",
           "request": {
             "method": "PATCH",
-            "description": "Atualiza campos do evento. Campos permitidos dependem do status:\n- DRAFT: title, ticketPrice, registrationDeadline, paymentDeadline, venue, address, city, state, observations\n- OPEN: title, ticketPrice, registrationDeadline*, paymentDeadline*, venue, address, city, state, observations\n  * registrationDeadline e paymentDeadline só podem ser alterados por CIRCUIT_COORDINATOR (403 para outros)\n- CLOSED: observations\n- FINISHED: nenhum campo (422)\n\nCampos imutáveis (nunca editáveis): date, endDate, type, status, circuitId, createdById.",
+            "description": "Atualiza campos do evento. Campos permitidos dependem do status:\n- DRAFT: title, ticketPrice, registrationDeadline, paymentDeadline, venue, address, city, state, observations\n- OPEN: title, ticketPrice, registrationDeadline*, paymentDeadline*, venue, address, city, state, observations\n  * registrationDeadline e paymentDeadline só podem ser alterados por CIRCUIT_COORDINATOR (403 para outros)\n- CLOSED: observations\n- FINISHED: nenhum campo (422)\n\nCampos imutáveis (nunca editáveis): date, endDate, type, status, circuitId, createdById.\n\n`registrationDeadline` e `paymentDeadline` seguem o formato AAAA-MM-DD e a regra de fim do dia em São Paulo do Create Event.\n\n`address`, `city` e `state` aceitam `null` para limpar o local (SUC-112). `type` não é aceito: responde 400.",
             "header": [
               {
                 "key": "Content-Type",
@@ -856,6 +931,7 @@
                 "value": "application/json"
               }
             ],
+            "description": "Troca o status do evento: DRAFT → OPEN (publica; exige pelo menos 1 dia ativo, senão 422), OPEN → CLOSED (encerra as inscrições), CLOSED → OPEN (reabre as inscrições; só antes do prazo e com o evento ainda por terminar, senão 422) e CLOSED → FINISHED. Outra transição responde 422, e 409 quando o status mudou entre a leitura e a gravação, como o ciclo de vida finalizando o evento no meio.\n\nA publicação grava `publishedAt` e o encerramento grava `registrationClosedAt`, os dois com o instante da troca (SUC-126). Reabrir apaga `registrationClosedAt`; `publishedAt` continua sendo a primeira abertura (SUC-109).",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"status\": \"OPEN\"\n}"
@@ -928,6 +1004,26 @@
             }
           },
           "response": []
+        },
+        {
+          "name": "Duplicar evento como rascunho",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/duplicates",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "duplicates"
+              ]
+            },
+            "description": "Cria um novo DRAFT com título, tipo, local, observações, valor, datas e prazos da origem. Todos os dias são copiados como ACTIVE com novos IDs; autor é o usuário atual. Não copia passageiros, pagamentos, despesas, status de lista nem marcos do ciclo de vida. Sem corpo obrigatório. Respostas: 201 EventWithDaysResponse; 400 UUID inválido; 401 sem sessão; 403 para papéis da congregação; 404 para origem inexistente ou de outro circuito. Restrito a CIRCUIT_COORDINATOR e CIRCUIT_ASSISTANT."
+          },
+          "response": []
         }
       ]
     },
@@ -955,6 +1051,41 @@
                   "value": "{{eventId}}"
                 }
               ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Add Day to Event",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Acrescenta um dia ao evento (SUC-112). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. Só em evento `DRAFT` ou `OPEN` (422 nos demais). `409` com `field: \"date\"` se já existe dia na data; `422` se a assembleia já tem 1 dia ativo. `dayNumber` e o rótulo seguem a ordem das datas: dia anterior aos existentes renumera os seguintes. `201` devolve o dia criado. O evento nunca passa de 14 dias no total, contando os cancelados: o 15º responde `422`.",
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/days",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "days"
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"date\": \"2026-10-24\",\n  \"departureTime\": \"07:00\",\n  \"returnTime\": \"17:00\"\n}"
             }
           },
           "response": []
@@ -1030,6 +1161,31 @@
                 "event-days",
                 ":id",
                 "cancel"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{eventDayId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete EventDay",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "description": "Remove um dia (SUC-112). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `204` sem corpo. Só em evento `DRAFT`: `422` nos demais status e ao remover o último dia do evento. Os dias que sobram são renumerados pela ordem das datas.",
+            "url": {
+              "raw": "{{baseUrl}}/event-days/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "event-days",
+                ":id"
               ],
               "variable": [
                 {
@@ -1479,6 +1635,7 @@
                 "value": "application/json"
               }
             ],
+            "description": "Inscreve um passageiro já cadastrado. O passageiro precisa ser do circuito do evento (403 se for de outro circuito); papéis da congregação só inscrevem passageiros da própria congregação (403).",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"passengerId\": \"{{passengerId}}\",\n  \"observations\": \"Observação opcional\"\n}"
@@ -1527,9 +1684,10 @@
                 "value": "application/json"
               }
             ],
+            "description": "Cadastra o passageiro novo (`name` e `rg`) e o inscreve. `congregationId` é a congregação do passageiro novo. Os papéis do circuito escolhem qualquer congregação do circuito (404 se não existe; 403 se é de outro circuito); sem ela, vale a congregação do usuário, e sem nenhuma das duas a API responde 422. Os papéis da congregação cadastram na própria e podem omitir o campo; outra congregação responde 403 (SUC-128).",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Maria Santos\",\n  \"rg\": \"98.765.432-Y\",\n  \"phone\": \"11988888888\",\n  \"dayIds\": [\"substituir-por-uuid-do-dia\"],\n  \"observations\": \"Criação inline\"\n}"
+              "raw": "{\n  \"name\": \"Maria Santos\",\n  \"rg\": \"98.765.432-Y\",\n  \"phone\": \"11988888888\",\n  \"congregationId\": \"{{congregationId}}\",\n  \"dayIds\": [\"substituir-por-uuid-do-dia\"],\n  \"observations\": \"Criação inline\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/events/:eventId/passengers",
@@ -2199,7 +2357,28 @@
                 "{{congregationId}}"
               ]
             },
-            "description": "Finaliza ou reabre a lista de uma congregação para um evento. FINALIZED cria/atualiza o registro; PENDING deleta o registro (retorno à ausência implícita). Reabrir (PENDING) restrito a CC/CA."
+            "description": "Finaliza ou reabre a lista de uma congregação em evento OPEN. FINALIZED cria/atualiza o registro; PENDING remove o registro. Papéis de circuito podem alterar qualquer congregação do próprio circuito; coordenador de congregação altera somente a própria; assistente de congregação recebe 403 em ambas as direções. Evento fora de OPEN retorna 422."
+          },
+          "response": []
+        },
+        {
+          "name": "Consultar status individual da congregação",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/congregation-statuses/{{congregationId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "congregation-statuses",
+                "{{congregationId}}"
+              ]
+            },
+            "description": "Consulta a própria lista para papéis de congregação; circuito consulta qualquer congregação do próprio circuito. Retorna PENDING sem registro; 403 para outra congregação/circuito, 404 para evento ou congregação ausente/inativa e rascunho para congregação."
           },
           "response": []
         }

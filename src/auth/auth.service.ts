@@ -1,8 +1,17 @@
 import * as crypto from 'crypto';
-import { Injectable, Logger, UnauthorizedException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { AuditLogService } from '../audit-log/audit-log.service';
+import { EmailSender } from '../common/email/email-sender';
 import { HashingService } from '../common/hashing/hashing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import type { UserResponse } from '../users/interfaces/user-response.interface';
@@ -10,15 +19,29 @@ import { UsersService } from '../users/users.service';
 import type { ChangePasswordDto } from './dto/change-password.dto';
 import type { LoginDto } from './dto/login.dto';
 import type { RefreshTokenDto } from './dto/refresh-token.dto';
-import type { AuthResponse } from './interfaces/auth-response.interface';
+import type {
+  AuthResponse,
+  ChangePasswordResponse,
+  PasswordChangeContextResponse,
+} from './interfaces/auth-response.interface';
 import type { JwtPayload } from './interfaces/jwt-payload.interface';
 import type { SessionUser } from './interfaces/session-user.interface';
+import { buildPasswordChangedEmail } from './password-changed-email.template';
+import { PASSWORD_CHANGE } from './password-change.constants';
 
 // Hash Argon2id válido (mesmos parâmetros do projeto) usado apenas para equalizar
 // o tempo de resposta do login quando o usuário não existe / não tem senha,
 // evitando enumeração de usuários por timing. Não corresponde a nenhuma senha real.
 const DUMMY_PASSWORD_HASH =
   '$argon2id$v=19$m=65536,t=3,p=1$UUeNV1VU3Ys5g15MkztWiw$EA9uTWeToONrxVCW6rzSJt6DW2YOFy2C52jXe8A/k5M';
+
+/** Client dentro de uma transação interativa do Prisma. */
+type PrismaTransaction = Parameters<Parameters<PrismaService['client']['$transaction']>[0]>[0];
+
+type CurrentPasswordCheck =
+  | { status: 'valid' }
+  | { status: 'locked'; lockedUntil: Date }
+  | { status: 'wrong'; attempts: Date[] };
 
 /** Teto de dispositivos simultâneos por usuário: ao passar, as sessões menos usadas caem (SUC-77). */
 const MAX_SESSIONS_PER_USER = 10;
@@ -39,6 +62,7 @@ export class AuthService {
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
     private readonly auditLogService: AuditLogService,
+    private readonly emailSender: EmailSender,
   ) {
     const jwtSecret = this.configService.get<string>('JWT_SECRET');
     const jwtRefreshSecret = this.configService.get<string>('JWT_REFRESH_SECRET');
@@ -145,7 +169,42 @@ export class AuthService {
     this.logger.log(`Logout — userId=${userId}`);
   }
 
-  async changePassword(userId: string, dto: ChangePasswordDto, extended = false): Promise<AuthResponse> {
+  /**
+   * Dados da tela de troca voluntária: última alteração, outros dispositivos
+   * conectados e o estado do limite de erros de senha atual.
+   */
+  async getPasswordChangeContext(
+    userId: string,
+    currentSessionId?: string,
+    now = new Date(),
+  ): Promise<PasswordChangeContextResponse> {
+    const [user, otherSessions, attempts] = await Promise.all([
+      this.prisma.client.user.findUnique({ where: { id: userId }, select: { passwordChangedAt: true } }),
+      this.prisma.client.session.aggregate({
+        where: this.otherActiveSessions(userId, currentSessionId, now),
+        _count: { _all: true },
+        _max: { lastUsedAt: true },
+      }),
+      this.findRecentAttempts(this.prisma.client, userId, now),
+    ]);
+
+    const lockedUntil = this.lockedUntil(attempts);
+
+    return {
+      passwordChangedAt: user?.passwordChangedAt ?? null,
+      otherActiveSessionsCount: otherSessions._count._all,
+      lastOtherSessionAt: otherSessions._max.lastUsedAt,
+      lockedUntil,
+      remainingAttempts: Math.max(0, PASSWORD_CHANGE.MAX_ATTEMPTS - attempts.length),
+    };
+  }
+
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+    extended = false,
+    currentSessionId?: string,
+  ): Promise<ChangePasswordResponse> {
     const user = await this.prisma.client.user.findUnique({ where: { id: userId } });
 
     if (!user || !user.isActive || !user.passwordHash) {
@@ -153,11 +212,20 @@ export class AuthService {
       throw new UnauthorizedException('Credenciais invalidas');
     }
 
-    const isCurrentValid = await this.hashingService.verify(user.passwordHash, dto.currentPassword);
+    // Janela, Argon2 e registro do erro rodam sob um lock por usuário: sem ele,
+    // pedidos simultâneos leriam todos a mesma contagem e passariam do limite.
+    const check = await this.checkCurrentPassword(userId, user.passwordHash, dto.currentPassword);
 
-    if (!isCurrentValid) {
-      this.logger.warn(`Senha atual incorreta na troca de senha — userId=${userId}`);
-      throw new UnauthorizedException('Senha atual incorreta');
+    if (check.status === 'locked') {
+      this.logger.warn(`Troca de senha bloqueada por excesso de erros — userId=${userId}`);
+      throw this.lockedException(check.lockedUntil);
+    }
+
+    if (check.status === 'wrong') {
+      this.logger.warn(
+        `Senha atual incorreta na troca de senha — userId=${userId} tentativas=${check.attempts.length}`,
+      );
+      throw this.wrongCurrentPasswordException(check.attempts);
     }
 
     const isSamePassword = await this.hashingService.verify(user.passwordHash, dto.newPassword);
@@ -167,41 +235,224 @@ export class AuthService {
     }
 
     const newPasswordHash = await this.hashingService.hash(dto.newPassword);
+    const revokeOtherSessions = dto.revokeOtherSessions ?? true;
+    const changedAt = new Date();
 
-    // A troca de senha encerra as outras sessões. O incremento é feito pelo
-    // banco e a versão nova é lida de volta da própria escrita: calcular
-    // `user.sessionVersion + 1` em memória faria duas trocas concorrentes lerem
-    // o mesmo valor e gravarem o mesmo incremento, e a segunda troca não
-    // revogaria a sessão da primeira.
-    //
-    // Todas as sessões são apagadas, a de quem trocou a senha inclusive: ela é
-    // reaberta logo abaixo, com tokens novos e no mesmo modo (`extended`).
-    const [updatedUser] = await this.prisma.client.$transaction([
-      this.prisma.client.user.update({
-        where: { id: userId },
-        data: {
-          passwordHash: newPasswordHash,
-          mustChangePassword: false,
-          sessionVersion: { increment: 1 },
-        },
-      }),
-      this.prisma.client.session.deleteMany({ where: { userId } }),
-    ]);
+    const { updatedUser, revokedSessionsCount } = await this.applyPasswordChange({
+      userId,
+      newPasswordHash,
+      changedAt,
+      revokeOtherSessions,
+      currentSessionId,
+    });
 
-    // O token nasce com a versão já incrementada, para a sessão que trocou a
-    // senha continuar válida enquanto as demais caem no próximo request.
+    // Revogando, o token nasce com a versão já incrementada, para a sessão que
+    // trocou a senha continuar válida enquanto as demais caem no próximo request.
+    // Sem revogar, a versão não muda e o token só reflete a senha nova.
     const session = await this.issueSession(updatedUser, { extended });
 
-    this.logger.log(`Senha alterada — userId=${userId}`);
+    this.logger.log(`Senha alterada — userId=${userId} revokeOtherSessions=${revokeOtherSessions}`);
+
+    // Quem acabou de trocar a senha temporária do primeiro acesso não tem do que
+    // ser avisado: não houve senha anterior em uso.
+    if (!user.mustChangePassword) {
+      this.notifyPasswordChanged(user.email, user.name, userId, changedAt, revokeOtherSessions);
+    }
 
     void this.auditLogService
       .log('UPDATE', 'User', userId, userId, {
         oldValues: { mustChangePassword: user.mustChangePassword },
-        newValues: { mustChangePassword: false },
+        newValues: { mustChangePassword: false, revokeOtherSessions, revokedSessionsCount },
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: userId }, 'Falha ao gravar audit log'));
 
-    return session;
+    return { ...session, revokedSessionsCount, changedAt };
+  }
+
+  /** Remove erros antigos: só valem dentro da janela do limite, depois disso são lixo. */
+  @Cron(CronExpression.EVERY_DAY_AT_4AM, { name: 'password-change-attempts-purge' })
+  async handlePurgeCron(): Promise<void> {
+    // Exceção que escapa do cron sai por `console.error` da lib, fora do Pino.
+    try {
+      await this.purgeStaleAttempts();
+    } catch (err: unknown) {
+      this.logger.error({ err }, 'Falha ao purgar tentativas de troca de senha');
+    }
+  }
+
+  async purgeStaleAttempts(): Promise<void> {
+    const threshold = new Date(Date.now() - PASSWORD_CHANGE.RETENTION_MS);
+    const { count } = await this.prisma.client.passwordChangeAttempt.deleteMany({
+      where: { createdAt: { lt: threshold } },
+    });
+
+    if (count > 0) {
+      this.logger.log(`Tentativas de troca de senha purgadas — count=${count}`);
+    }
+  }
+
+  /**
+   * Janela, verificação da senha atual e registro do erro numa transação só,
+   * serializada por usuário com um advisory lock (mesmo padrão do pedido de
+   * redefinição por e-mail). O erro é gravado aqui dentro, e a exceção sai
+   * depois: lançá-la na transação desfaria o próprio registro.
+   */
+  private async checkCurrentPassword(
+    userId: string,
+    passwordHash: string,
+    currentPassword: string,
+  ): Promise<CurrentPasswordCheck> {
+    return this.prisma.client.$transaction(async (tx): Promise<CurrentPasswordCheck> => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
+
+      const now = new Date();
+      const previous = await this.findRecentAttempts(tx, userId, now);
+      const lockedUntil = this.lockedUntil(previous);
+
+      if (lockedUntil) {
+        return { status: 'locked', lockedUntil };
+      }
+
+      if (await this.hashingService.verify(passwordHash, currentPassword)) {
+        return { status: 'valid' };
+      }
+
+      await tx.passwordChangeAttempt.create({ data: { userId, createdAt: now } });
+
+      return { status: 'wrong', attempts: [...previous, now] };
+    });
+  }
+
+  /** `429` se o erro que acabou de ser gravado fechou a janela, `401` com as tentativas que restam senão. */
+  private wrongCurrentPasswordException(attempts: Date[]): HttpException {
+    const lockedUntil = this.lockedUntil(attempts);
+
+    if (lockedUntil) {
+      return this.lockedException(lockedUntil);
+    }
+
+    return new UnauthorizedException({
+      statusCode: HttpStatus.UNAUTHORIZED,
+      code: 'INVALID_CURRENT_PASSWORD',
+      message: 'Senha atual incorreta',
+      error: 'Unauthorized',
+      remainingAttempts: PASSWORD_CHANGE.MAX_ATTEMPTS - attempts.length,
+    });
+  }
+
+  /**
+   * Grava a senha nova e fecha as sessões. Revogando, as outras sessões ativas
+   * são apagadas primeiro, e é o `count` desse delete que vira
+   * `revokedSessionsCount`: contar antes deixaria a conta divergir do que foi
+   * de fato apagado.
+   *
+   * O incremento de `sessionVersion` é feito pelo banco e a versão nova é lida
+   * de volta da própria escrita: calcular `user.sessionVersion + 1` em memória
+   * faria duas trocas concorrentes gravarem o mesmo incremento.
+   *
+   * Revogando ou não, a sessão de quem trocou a senha é apagada e reaberta logo
+   * depois, com tokens novos. Mantendo as outras, a versão não muda.
+   */
+  private async applyPasswordChange(params: {
+    userId: string;
+    newPasswordHash: string;
+    changedAt: Date;
+    revokeOtherSessions: boolean;
+    currentSessionId?: string;
+  }): Promise<{ updatedUser: SessionUser; revokedSessionsCount: number }> {
+    const { userId, newPasswordHash, changedAt, revokeOtherSessions, currentSessionId } = params;
+    const data = { passwordHash: newPasswordHash, mustChangePassword: false, passwordChangedAt: changedAt };
+
+    if (!revokeOtherSessions) {
+      const [updatedUser] = await this.prisma.client.$transaction([
+        this.prisma.client.user.update({ where: { id: userId }, data }),
+        this.prisma.client.session.deleteMany({
+          where: { userId, id: { in: currentSessionId ? [currentSessionId] : [] } },
+        }),
+        this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId } }),
+      ]);
+
+      return { updatedUser, revokedSessionsCount: 0 };
+    }
+
+    const [revoked, updatedUser] = await this.prisma.client.$transaction([
+      this.prisma.client.session.deleteMany({
+        where: this.otherActiveSessions(userId, currentSessionId, changedAt),
+      }),
+      this.prisma.client.user.update({
+        where: { id: userId },
+        data: { ...data, sessionVersion: { increment: 1 } },
+      }),
+      this.prisma.client.session.deleteMany({ where: { userId } }),
+      this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId } }),
+    ]);
+
+    return { updatedUser, revokedSessionsCount: revoked.count };
+  }
+
+  private lockedException(lockedUntil: Date): HttpException {
+    return new HttpException(
+      {
+        statusCode: HttpStatus.TOO_MANY_REQUESTS,
+        code: 'PASSWORD_CHANGE_LOCKED',
+        message: 'Muitas tentativas incorretas. Aguarde antes de tentar novamente.',
+        error: 'Too Many Requests',
+        lockedUntil: lockedUntil.toISOString(),
+        retryAfterSeconds: Math.max(1, Math.ceil((lockedUntil.getTime() - Date.now()) / 1000)),
+      },
+      HttpStatus.TOO_MANY_REQUESTS,
+    );
+  }
+
+  /** Instantes dos erros dentro da janela, do mais antigo para o mais novo. */
+  private async findRecentAttempts(
+    client: Pick<PrismaTransaction, 'passwordChangeAttempt'>,
+    userId: string,
+    now: Date,
+  ): Promise<Date[]> {
+    const rows = await client.passwordChangeAttempt.findMany({
+      where: { userId, createdAt: { gt: new Date(now.getTime() - PASSWORD_CHANGE.WINDOW_MS) } },
+      orderBy: { createdAt: 'asc' },
+      select: { createdAt: true },
+    });
+
+    return rows.map(({ createdAt }) => createdAt);
+  }
+
+  /** O bloqueio cai quando o erro que o completou sai da janela, e não só o mais antigo. */
+  private lockedUntil(attempts: Date[]): Date | null {
+    if (attempts.length < PASSWORD_CHANGE.MAX_ATTEMPTS) {
+      return null;
+    }
+
+    const decisive = attempts[attempts.length - PASSWORD_CHANGE.MAX_ATTEMPTS];
+
+    return decisive ? new Date(decisive.getTime() + PASSWORD_CHANGE.WINDOW_MS) : null;
+  }
+
+  private otherActiveSessions(
+    userId: string,
+    currentSessionId: string | undefined,
+    now: Date,
+  ): { userId: string; expiresAt: { gt: Date }; id?: { not: string } } {
+    return {
+      userId,
+      expiresAt: { gt: now },
+      ...(currentSessionId && { id: { not: currentSessionId } }),
+    };
+  }
+
+  /** Aviso de segurança fora do request: falha de envio não desfaz uma troca já feita. */
+  private notifyPasswordChanged(
+    email: string,
+    name: string,
+    userId: string,
+    changedAt: Date,
+    otherSessionsRevoked: boolean,
+  ): void {
+    void this.emailSender
+      .send(buildPasswordChangedEmail(email, name, changedAt, otherSessionsRevoked))
+      .catch((err: unknown) => this.logger.error({ err, userId }, 'Falha ao enviar e-mail de senha alterada'));
   }
 
   /**

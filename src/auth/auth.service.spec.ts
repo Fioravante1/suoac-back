@@ -1,10 +1,11 @@
 import * as crypto from 'crypto';
-import { UnauthorizedException, UnprocessableEntityException } from '@nestjs/common';
+import { UnauthorizedException, UnprocessableEntityException, type HttpException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import { AuditLogService } from '../audit-log/audit-log.service';
+import { EmailSender } from '../common/email/email-sender';
 import { HashingService } from '../common/hashing/hashing.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -19,6 +20,8 @@ const FAKE_HASH = '$argon2id$v=19$m=65536,t=3,p=1$fakesalt$fakehash';
 const FAKE_ACCESS_TOKEN = 'fake-access-token';
 const FAKE_REFRESH_TOKEN = 'fake-refresh-token';
 const SESSION_ID = 's1s2s3s4-0000-0000-0000-000000000001';
+
+const NOW = new Date('2026-12-01T15:00:00.000Z');
 
 // ── Helpers ──────────────────────────────────────────────────────
 function buildUserForAuth(
@@ -95,6 +98,9 @@ describe('AuthService', () => {
   let jwtServiceMock: jest.Mocked<Pick<JwtService, 'signAsync' | 'verifyAsync'>>;
   let prismaMock: DeepMockProxy<PrismaClientType>;
   let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
+  let txMock: DeepMockProxy<PrismaClientType>;
+  let committedAttempts: unknown[];
+  let emailSenderMock: jest.Mocked<Pick<EmailSender, 'send'>>;
 
   beforeEach(async () => {
     usersServiceMock = {
@@ -111,6 +117,8 @@ describe('AuthService', () => {
       log: jest.fn().mockResolvedValue(undefined),
     };
 
+    emailSenderMock = { send: jest.fn().mockResolvedValue(undefined) };
+
     jwtServiceMock = {
       signAsync: jest.fn(),
       verifyAsync: jest.fn(),
@@ -121,7 +129,29 @@ describe('AuthService', () => {
     prismaMock.session.findMany.mockResolvedValue([]);
     prismaMock.session.deleteMany.mockResolvedValue({ count: 0 });
     prismaMock.session.updateMany.mockResolvedValue({ count: 1 });
-    prismaMock.$transaction.mockImplementation((operations: unknown) => Promise.all(operations as Promise<unknown>[]));
+    prismaMock.passwordChangeAttempt.findMany.mockResolvedValue([]);
+    // Cliente da transação interativa (lock + janela + erro da senha atual), separado do cliente global
+    // para provar que essas leituras e escritas acontecem dentro da transação.
+    txMock = mockDeep<PrismaClientType>();
+    txMock.passwordChangeAttempt.findMany.mockResolvedValue([]);
+    // Como o banco: as escritas da transação interativa só valem se o callback resolve. Se rejeitar,
+    // são descartadas — então lançar a exceção dentro do callback desfaria o registro do erro.
+    committedAttempts = [];
+    prismaMock.$transaction.mockImplementation(async (operations: unknown) => {
+      if (typeof operations !== 'function') {
+        return Promise.all(operations as Promise<unknown>[]);
+      }
+
+      const pending: unknown[] = [];
+      txMock.passwordChangeAttempt.create.mockImplementation(((args: unknown) => {
+        pending.push(args);
+        return Promise.resolve({});
+      }) as never);
+
+      const result = await (operations as (tx: unknown) => Promise<unknown>)(txMock);
+      committedAttempts.push(...pending);
+      return result;
+    });
 
     const configMock = {
       get: jest.fn((key: string) => {
@@ -145,6 +175,7 @@ describe('AuthService', () => {
         { provide: ConfigService, useValue: configMock },
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: AuditLogService, useValue: auditLogMock },
+        { provide: EmailSender, useValue: emailSenderMock },
       ],
     }).compile();
 
@@ -529,6 +560,137 @@ describe('AuthService', () => {
     });
   });
 
+  // ── getPasswordChangeContext ──────────────────────────────────
+  describe('getPasswordChangeContext', () => {
+    function arrangeContext(options: {
+      passwordChangedAt?: Date | null;
+      sessions?: { count: number; lastUsedAt: Date | null };
+      attempts?: Date[];
+    }): void {
+      prismaMock.user.findUnique.mockResolvedValue({ passwordChangedAt: options.passwordChangedAt ?? null } as never);
+      prismaMock.session.aggregate.mockResolvedValue({
+        _count: { _all: options.sessions?.count ?? 0 },
+        _max: { lastUsedAt: options.sessions?.lastUsedAt ?? null },
+      } as never);
+      prismaMock.passwordChangeAttempt.findMany.mockResolvedValue(
+        (options.attempts ?? []).map((createdAt) => ({ createdAt })) as never,
+      );
+    }
+
+    it('deve devolver o contexto zerado quando nao ha outras sessoes nem erros', async () => {
+      arrangeContext({});
+
+      const result = await service.getPasswordChangeContext(USER_ID, SESSION_ID, NOW);
+
+      expect(result).toEqual({
+        passwordChangedAt: null,
+        otherActiveSessionsCount: 0,
+        lastOtherSessionAt: null,
+        lockedUntil: null,
+        remainingAttempts: 5,
+      });
+    });
+
+    it('deve contar so as outras sessoes ativas, excluindo a atual e as vencidas', async () => {
+      arrangeContext({});
+
+      await service.getPasswordChangeContext(USER_ID, SESSION_ID, NOW);
+
+      expect(prismaMock.session.aggregate).toHaveBeenCalledWith({
+        where: { userId: USER_ID, expiresAt: { gt: NOW }, id: { not: SESSION_ID } },
+        _count: { _all: true },
+        _max: { lastUsedAt: true },
+      });
+    });
+
+    it('deve devolver a quantidade e o ultimo uso das outras sessoes', async () => {
+      const lastUsedAt = new Date('2026-11-29T21:14:00.000Z');
+      arrangeContext({ sessions: { count: 3, lastUsedAt } });
+
+      const result = await service.getPasswordChangeContext(USER_ID, SESSION_ID, NOW);
+
+      expect(result.otherActiveSessionsCount).toBe(3);
+      expect(result.lastOtherSessionAt).toBe(lastUsedAt);
+    });
+
+    it('deve devolver a data da ultima troca de senha quando existe', async () => {
+      const passwordChangedAt = new Date('2026-08-15T14:30:00.000Z');
+      arrangeContext({ passwordChangedAt });
+
+      const result = await service.getPasswordChangeContext(USER_ID, SESSION_ID, NOW);
+
+      expect(result.passwordChangedAt).toBe(passwordChangedAt);
+    });
+
+    it('deve descontar as tentativas erradas da janela sem bloquear antes da quinta', async () => {
+      arrangeContext({ attempts: [new Date('2026-12-01T14:50:00.000Z'), new Date('2026-12-01T14:55:00.000Z')] });
+
+      const result = await service.getPasswordChangeContext(USER_ID, SESSION_ID, NOW);
+
+      expect(result.remainingAttempts).toBe(3);
+      expect(result.lockedUntil).toBeNull();
+    });
+
+    it('deve fixar o fim do bloqueio no erro que completa os 5 mais recentes quando ha mais de 5', async () => {
+      arrangeContext({
+        attempts: [
+          new Date('2026-12-01T14:46:00.000Z'),
+          new Date('2026-12-01T14:48:00.000Z'),
+          new Date('2026-12-01T14:50:00.000Z'),
+          new Date('2026-12-01T14:52:00.000Z'),
+          new Date('2026-12-01T14:54:00.000Z'),
+          new Date('2026-12-01T14:56:00.000Z'),
+        ],
+      });
+
+      const result = await service.getPasswordChangeContext(USER_ID, SESSION_ID, NOW);
+
+      expect(result.remainingAttempts).toBe(0);
+      expect(result.lockedUntil).toEqual(new Date('2026-12-01T15:03:00.000Z'));
+    });
+
+    it('deve informar o bloqueio e zerar as tentativas restantes na quinta tentativa errada', async () => {
+      arrangeContext({
+        attempts: [
+          new Date('2026-12-01T14:50:00.000Z'),
+          new Date('2026-12-01T14:51:00.000Z'),
+          new Date('2026-12-01T14:52:00.000Z'),
+          new Date('2026-12-01T14:53:00.000Z'),
+          new Date('2026-12-01T14:54:00.000Z'),
+        ],
+      });
+
+      const result = await service.getPasswordChangeContext(USER_ID, SESSION_ID, NOW);
+
+      expect(result.remainingAttempts).toBe(0);
+      expect(result.lockedUntil).toEqual(new Date('2026-12-01T15:05:00.000Z'));
+    });
+  });
+
+  // ── purgeStaleAttempts ─────────────────────────────────────────
+  describe('purgeStaleAttempts', () => {
+    it('deve apagar so os erros mais antigos que a retencao', async () => {
+      jest.useFakeTimers().setSystemTime(NOW);
+      try {
+        prismaMock.passwordChangeAttempt.deleteMany.mockResolvedValue({ count: 2 });
+
+        await service.purgeStaleAttempts();
+
+        expect(prismaMock.passwordChangeAttempt.deleteMany).toHaveBeenCalledWith({
+          where: { createdAt: { lt: new Date(NOW.getTime() - 24 * 60 * 60 * 1000) } },
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('nao deve deixar o cron estourar excecao quando o banco falha', async () => {
+      prismaMock.passwordChangeAttempt.deleteMany.mockRejectedValue(new Error('conexao perdida'));
+
+      await expect(service.handlePurgeCron()).resolves.toBeUndefined();
+    });
+  });
+
   // ── changePassword ────────────────────────────────────────────
   describe('changePassword', () => {
     const dto = { currentPassword: '80275@Suoac', newPassword: 'NovaSenha@123' };
@@ -538,9 +700,9 @@ describe('AuthService', () => {
      * então o mock do `update` precisa devolver o usuário **já incrementado** —
      * é dele que sai a versão do token emitido.
      */
-    function arrangeSuccess(overrides: { sessionVersion?: number } = {}): void {
+    function arrangeSuccess(overrides: { sessionVersion?: number; mustChangePassword?: boolean } = {}): void {
       const sessionVersion = overrides.sessionVersion ?? 0;
-      const user = buildUserForAuth({ mustChangePassword: true, sessionVersion });
+      const user = buildUserForAuth({ mustChangePassword: overrides.mustChangePassword ?? true, sessionVersion });
       prismaMock.user.findUnique.mockResolvedValue(user as never);
       hashingMock.verify.mockResolvedValueOnce(true).mockResolvedValueOnce(false); // atual ok, nova != atual
       hashingMock.hash.mockResolvedValue('novo-hash');
@@ -573,6 +735,7 @@ describe('AuthService', () => {
         data: {
           passwordHash: 'novo-hash',
           mustChangePassword: false,
+          passwordChangedAt: expect.any(Date) as Date,
           sessionVersion: { increment: 1 },
         },
       });
@@ -583,7 +746,8 @@ describe('AuthService', () => {
 
       await service.changePassword(USER_ID, dto);
 
-      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      // Duas transações: a da senha atual (lock + janela) e a da troca em si.
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(2);
       expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
       expect(prismaMock.session.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ userId: USER_ID, refreshTokenHash: hashOf('new-refresh-token') }) as object,
@@ -635,8 +799,254 @@ describe('AuthService', () => {
         'User',
         USER_ID,
         USER_ID,
-        expect.objectContaining({ newValues: { mustChangePassword: false } }),
+        expect.objectContaining({
+          newValues: { mustChangePassword: false, revokeOtherSessions: true, revokedSessionsCount: 0 },
+        }),
       );
+    });
+
+    it('deve devolver como revokedSessionsCount o que o delete das outras sessoes ativas apagou', async () => {
+      arrangeSuccess();
+      prismaMock.session.deleteMany.mockResolvedValueOnce({ count: 3 });
+
+      const result = await service.changePassword(USER_ID, dto, false, SESSION_ID);
+
+      expect(result.revokedSessionsCount).toBe(3);
+      expect(prismaMock.session.deleteMany).toHaveBeenNthCalledWith(1, {
+        where: { userId: USER_ID, expiresAt: { gt: expect.any(Date) as Date }, id: { not: SESSION_ID } },
+      });
+      expect(prismaMock.session.deleteMany).toHaveBeenNthCalledWith(2, { where: { userId: USER_ID } });
+    });
+
+    it('deve devolver changedAt igual ao passwordChangedAt gravado', async () => {
+      arrangeSuccess();
+
+      const result = await service.changePassword(USER_ID, dto);
+
+      const data = (prismaMock.user.update.mock.calls[0]?.[0] as { data: { passwordChangedAt: Date } }).data;
+      expect(result.changedAt).toBe(data.passwordChangedAt);
+    });
+
+    it('deve manter as outras sessoes, a versao da sessao e apagar so a sessao atual com revokeOtherSessions=false', async () => {
+      arrangeSuccess();
+
+      const result = await service.changePassword(USER_ID, { ...dto, revokeOtherSessions: false }, false, SESSION_ID);
+
+      expect(result.revokedSessionsCount).toBe(0);
+      expect(prismaMock.session.deleteMany).not.toHaveBeenCalledWith({ where: { userId: USER_ID } });
+      expect(prismaMock.user.update).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        data: {
+          passwordHash: 'novo-hash',
+          mustChangePassword: false,
+          passwordChangedAt: expect.any(Date) as Date,
+        },
+      });
+      expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({
+        where: { userId: USER_ID, id: { in: [SESSION_ID] } },
+      });
+    });
+
+    it('nao deve apagar sessao nenhuma com revokeOtherSessions=false quando o token nao traz sid', async () => {
+      arrangeSuccess();
+
+      await service.changePassword(USER_ID, { ...dto, revokeOtherSessions: false });
+
+      expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID, id: { in: [] } } });
+    });
+
+    it('deve limpar as tentativas de senha errada no sucesso', async () => {
+      arrangeSuccess();
+
+      await service.changePassword(USER_ID, dto);
+
+      expect(prismaMock.passwordChangeAttempt.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
+    });
+
+    it('deve enviar o aviso de seguranca informando se as outras sessoes foram desconectadas', async () => {
+      arrangeSuccess({ mustChangePassword: false });
+
+      await service.changePassword(USER_ID, dto);
+
+      expect(emailSenderMock.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: 'joao@example.com',
+          subject: 'Sua senha foi alterada — SUOAC',
+          text: expect.stringContaining('desconectados') as string,
+        }),
+      );
+    });
+
+    it('nao deve enviar o aviso na troca obrigatoria do primeiro acesso', async () => {
+      arrangeSuccess({ mustChangePassword: true });
+
+      await service.changePassword(USER_ID, dto);
+
+      expect(emailSenderMock.send).not.toHaveBeenCalled();
+    });
+
+    it('nao deve falhar a troca quando o envio do aviso falha', async () => {
+      arrangeSuccess({ mustChangePassword: false });
+      emailSenderMock.send.mockRejectedValue(new Error('smtp fora do ar'));
+
+      await expect(service.changePassword(USER_ID, dto)).resolves.toEqual(
+        expect.objectContaining({ accessToken: 'new-access-token' }),
+      );
+    });
+
+    describe('senha atual incorreta', () => {
+      async function captureError(): Promise<HttpException> {
+        const error = await service.changePassword(USER_ID, dto).catch((err: unknown) => err);
+        return error as HttpException;
+      }
+
+      function arrangeWrongPassword(previousAttempts: Date[]): void {
+        prismaMock.user.findUnique.mockResolvedValue(buildUserForAuth() as never);
+        txMock.passwordChangeAttempt.findMany.mockResolvedValue(
+          previousAttempts.map((createdAt) => ({ createdAt })) as never,
+        );
+        hashingMock.verify.mockResolvedValue(false);
+      }
+
+      it('deve registrar a tentativa e responder 401 com o codigo e as tentativas restantes', async () => {
+        arrangeWrongPassword([]);
+
+        const error = await captureError();
+
+        expect(error).toBeInstanceOf(UnauthorizedException);
+        expect(error.getResponse()).toEqual({
+          statusCode: 401,
+          code: 'INVALID_CURRENT_PASSWORD',
+          message: 'Senha atual incorreta',
+          error: 'Unauthorized',
+          remainingAttempts: 4,
+        });
+        expect(txMock.passwordChangeAttempt.create).toHaveBeenCalledWith({
+          data: { userId: USER_ID, createdAt: expect.any(Date) as Date },
+        });
+      });
+
+      it('deve confirmar a gravacao do erro antes de lançar a excecao, em vez de desfazê-la', async () => {
+        arrangeWrongPassword([]);
+
+        await captureError();
+
+        expect(committedAttempts).toEqual([{ data: { userId: USER_ID, createdAt: expect.any(Date) as Date } }]);
+      });
+
+      it('deve ler a janela, verificar a senha e gravar o erro dentro da transacao, sob lock por usuario', async () => {
+        arrangeWrongPassword([]);
+
+        await captureError();
+
+        // O lock serializa pedidos simultaneos do mesmo usuario: sem ele, todos leem a mesma contagem.
+        expect(txMock.$executeRaw).toHaveBeenCalledTimes(1);
+        expect(txMock.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(
+          txMock.passwordChangeAttempt.findMany.mock.invocationCallOrder[0] as number,
+        );
+        expect(txMock.passwordChangeAttempt.findMany.mock.invocationCallOrder[0]).toBeLessThan(
+          hashingMock.verify.mock.invocationCallOrder[0] as number,
+        );
+        expect(hashingMock.verify.mock.invocationCallOrder[0]).toBeLessThan(
+          txMock.passwordChangeAttempt.create.mock.invocationCallOrder[0] as number,
+        );
+        expect(prismaMock.passwordChangeAttempt.findMany).not.toHaveBeenCalled();
+        expect(prismaMock.passwordChangeAttempt.create).not.toHaveBeenCalled();
+      });
+
+      it('deve diminuir as tentativas restantes a cada erro', async () => {
+        arrangeWrongPassword([new Date(Date.now() - 60_000), new Date(Date.now() - 30_000)]);
+
+        const error = await captureError();
+
+        expect((error.getResponse() as { remainingAttempts: number }).remainingAttempts).toBe(2);
+      });
+
+      it('deve responder 429 ja na quinta tentativa errada', async () => {
+        const first = new Date(Date.now() - 10 * 60_000);
+        arrangeWrongPassword([first, new Date(Date.now() - 8 * 60_000), new Date(Date.now() - 6 * 60_000), new Date()]);
+
+        const error = await captureError();
+
+        expect(error.getStatus()).toBe(429);
+        expect(error.getResponse()).toEqual(
+          expect.objectContaining({
+            code: 'PASSWORD_CHANGE_LOCKED',
+            lockedUntil: new Date(first.getTime() + 15 * 60_000).toISOString(),
+          }),
+        );
+      });
+
+      it('deve responder 429 sem verificar a senha enquanto o usuario esta bloqueado', async () => {
+        const first = new Date(Date.now() - 5 * 60_000);
+        arrangeWrongPassword([first, first, first, first, first]);
+
+        const error = await captureError();
+
+        expect(error.getStatus()).toBe(429);
+        expect(hashingMock.verify).not.toHaveBeenCalled();
+        expect(txMock.passwordChangeAttempt.create).not.toHaveBeenCalled();
+      });
+
+      it('deve considerar so os erros posteriores ao limite exato da janela de 15 minutos', async () => {
+        jest.useFakeTimers().setSystemTime(NOW);
+        try {
+          arrangeWrongPassword([]);
+
+          await captureError();
+
+          expect(txMock.passwordChangeAttempt.findMany).toHaveBeenCalledWith({
+            where: { userId: USER_ID, createdAt: { gt: new Date(NOW.getTime() - 15 * 60_000) } },
+            orderBy: { createdAt: 'asc' },
+            select: { createdAt: true },
+          });
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('deve informar o retryAfterSeconds exato ate o fim do bloqueio', async () => {
+        jest.useFakeTimers().setSystemTime(NOW);
+        try {
+          const first = new Date(NOW.getTime() - 5 * 60_000);
+          arrangeWrongPassword([first, first, first, first, first]);
+
+          const error = await captureError();
+
+          // Erros de 5 min atras: o bloqueio acaba em 10 min.
+          expect((error.getResponse() as { retryAfterSeconds: number }).retryAfterSeconds).toBe(600);
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('deve liberar o bloqueio quando o erro decisivo sai da janela, e nao o mais antigo, com mais de 5 erros', async () => {
+        jest.useFakeTimers().setSystemTime(NOW);
+        try {
+          // 6 erros: o 2o (o que completa os 5 mais recentes) e o que define o fim do bloqueio.
+          const attempts = [14, 12, 10, 8, 6, 4].map((minutes) => new Date(NOW.getTime() - minutes * 60_000));
+          arrangeWrongPassword(attempts);
+
+          const error = await captureError();
+
+          expect(error.getResponse()).toEqual(
+            expect.objectContaining({
+              lockedUntil: new Date(NOW.getTime() + 3 * 60_000).toISOString(),
+              retryAfterSeconds: 180,
+            }),
+          );
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+    });
+
+    it('nao deve registrar tentativa quando a nova senha e igual a atual', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserForAuth() as never);
+      hashingMock.verify.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+
+      await expect(service.changePassword(USER_ID, dto)).rejects.toThrow(UnprocessableEntityException);
+      expect(txMock.passwordChangeAttempt.create).not.toHaveBeenCalled();
     });
 
     it('deve lancar UnauthorizedException quando usuario nao existe', async () => {

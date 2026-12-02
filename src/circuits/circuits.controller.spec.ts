@@ -1,9 +1,10 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CircuitsController } from './circuits.controller';
 import { CircuitsService } from './circuits.service';
-import type { CircuitResponse } from './interfaces/circuit-response.interface';
+import type { CircuitResponse, OwnCircuitResponse } from './interfaces/circuit-response.interface';
 
 // ── Helpers ──────────────────────────────────────────────────────
 function buildCircuit(overrides: Partial<CircuitResponse> = {}): CircuitResponse {
@@ -35,6 +36,7 @@ describe('CircuitsController', () => {
   beforeEach(async () => {
     serviceMock = {
       findOwn: jest.fn(),
+      getSummary: jest.fn(),
       findOne: jest.fn(),
       update: jest.fn(),
       remove: jest.fn(),
@@ -51,7 +53,11 @@ describe('CircuitsController', () => {
   // ── findOwn ──────────────────────────────────────────────────
   describe('findOwn', () => {
     it('deve delegar a busca do circuito do usuário ao service', async () => {
-      const expected = buildCircuit();
+      const expected: OwnCircuitResponse = {
+        ...buildCircuit(),
+        congregationCount: 12,
+        assistants: [{ id: 'assistant-1', name: 'Paulo Santos' }],
+      };
       const user = buildUser();
       serviceMock.findOwn.mockResolvedValue(expected);
 
@@ -59,6 +65,10 @@ describe('CircuitsController', () => {
 
       expect(result).toEqual(expected);
       expect(serviceMock.findOwn).toHaveBeenCalledWith(user);
+    });
+
+    it('não deve restringir por papel: os quatro papéis leem o próprio circuito', () => {
+      expect(Reflect.getMetadata(ROLES_KEY, CircuitsController.prototype.findOwn)).toBeUndefined();
     });
   });
 
@@ -124,5 +134,16 @@ describe('CircuitsController', () => {
 
       await expect(controller.remove('id-inexistente', buildUser())).rejects.toThrow(NotFoundException);
     });
+  });
+  it('delega o resumo com o usuário completo e restringe os papéis', async () => {
+    const user = buildUser();
+    const summary = { activeCongregationCount: 20, activeCoordinatorCount: 18, pendingInvitationCount: 2 };
+    serviceMock.getSummary.mockResolvedValue(summary);
+    expect(await controller.getSummary('circuit-a', user)).toEqual(summary);
+    expect(serviceMock.getSummary).toHaveBeenCalledWith('circuit-a', user);
+    expect(Reflect.getMetadata('roles', CircuitsController.prototype.getSummary)).toEqual([
+      'CIRCUIT_COORDINATOR',
+      'CIRCUIT_ASSISTANT',
+    ]);
   });
 });

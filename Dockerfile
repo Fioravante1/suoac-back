@@ -40,7 +40,10 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package*.json ./
 COPY --from=build /app/prisma ./prisma
 COPY --from=build /app/prisma.config.ts ./
+COPY --from=build /app/scripts/docker-entrypoint.sh ./scripts/
 
 EXPOSE 8080
 
-CMD ["node", "dist/main.js"]
+# Aplica as migrations pendentes no primeiro start do container e sobe a API.
+# O porquê está no próprio script.
+CMD ["sh", "scripts/docker-entrypoint.sh"]

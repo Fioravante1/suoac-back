@@ -160,6 +160,48 @@ describe('AllExceptionsFilter', () => {
       expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ field: expect.anything() }));
     });
 
+    it('deve repassar tentativas restantes, fim do bloqueio e tempo de espera da troca de senha', () => {
+      const exception = new HttpException(
+        {
+          statusCode: 429,
+          code: 'PASSWORD_CHANGE_LOCKED',
+          message: 'Muitas tentativas incorretas.',
+          error: 'Too Many Requests',
+          lockedUntil: '2026-12-01T15:10:00.000Z',
+          retryAfterSeconds: 600,
+          remainingAttempts: 0,
+        },
+        429,
+      );
+
+      const { reply } = catchException(filter, exception);
+
+      expect(reply.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lockedUntil: '2026-12-01T15:10:00.000Z',
+          retryAfterSeconds: 600,
+          remainingAttempts: 0,
+        }),
+      );
+    });
+
+    it('nao deve repassar tentativas restantes, bloqueio ou espera com tipo inesperado', () => {
+      const exception = new ConflictException({
+        statusCode: 409,
+        message: 'x',
+        error: 'Conflict',
+        remainingAttempts: '4',
+        lockedUntil: 123,
+        retryAfterSeconds: '600',
+      });
+
+      const { reply } = catchException(filter, exception);
+
+      expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ remainingAttempts: expect.anything() }));
+      expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ lockedUntil: expect.anything() }));
+      expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ retryAfterSeconds: expect.anything() }));
+    });
+
     it('nao deve deixar campos nao previstos vazarem para a resposta', () => {
       // O corpo de erro é contrato público: repassar o objeto inteiro faria
       // qualquer coisa anexada à exceção virar resposta sem ninguém decidir.
@@ -298,6 +340,50 @@ describe('AllExceptionsFilter', () => {
         statusCode: 400,
         message: 'Dados inválidos na requisição',
         error: 'Bad Request',
+      });
+    });
+  });
+
+  // ── Erro com status 4xx próprio (Fastify e plugins) ──────────────
+  describe('Erro com status 4xx próprio', () => {
+    function buildStatusError(message: string, statusCode: unknown): Error {
+      return Object.assign(new Error(message), { statusCode });
+    }
+
+    it('deve responder 429 ao limite do @fastify/rate-limit, com mensagem em português', () => {
+      const { reply } = catchException(filter, buildStatusError('Rate limit exceeded, retry in 1 minute', 429));
+
+      expectResponse(reply, 429, {
+        statusCode: 429,
+        message: 'Muitas requisições em pouco tempo. Aguarde um instante e tente novamente.',
+        error: 'Too Many Requests',
+      });
+      expect(filter['logger'].error).not.toHaveBeenCalled();
+    });
+
+    it('deve repassar outro 4xx do Fastify com a mensagem original', () => {
+      const { reply } = catchException(filter, buildStatusError('Body is not valid JSON', 400));
+
+      expectResponse(reply, 400, { statusCode: 400, message: 'Body is not valid JSON', error: 'Bad Request' });
+    });
+
+    it('deve manter 500 genérico quando o status próprio é 5xx', () => {
+      const { reply } = catchException(filter, buildStatusError('upstream indisponível', 503));
+
+      expectResponse(reply, 500, {
+        statusCode: 500,
+        message: 'Erro interno do servidor',
+        error: 'Internal Server Error',
+      });
+    });
+
+    it('deve ignorar status que não é número inteiro', () => {
+      const { reply } = catchException(filter, buildStatusError('status em texto', '429'));
+
+      expectResponse(reply, 500, {
+        statusCode: 500,
+        message: 'Erro interno do servidor',
+        error: 'Internal Server Error',
       });
     });
   });

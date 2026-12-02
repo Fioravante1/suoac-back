@@ -34,17 +34,18 @@ const databaseUrl = process.env.DIRECT_URL ?? process.env.DATABASE_URL;
 // ============================================================
 // A causa mais comum de uma migration "pendurada" não é a migration ser lenta:
 // é ela esperar um lock que outra transação está segurando. Sem limite, a espera
-// é indefinida — e, como as migrations rodam no pre-deploy do Railway, isso
-// pendura o deploy inteiro.
+// é indefinida — e, como as migrations rodam no start do container novo, antes
+// de a API subir, isso pendura o deploy inteiro.
 //
 // Com `lock_timeout`, a migration falha em segundos e com erro explícito
 // ("canceling statement due to lock timeout") em vez de travar. Falhar o deploy
-// é barato: o Railway aborta e a versão anterior continua servindo.
+// é barato: o container novo não passa no healthcheck, o Coolify o descarta e a
+// versão anterior continua servindo.
 //
 // Deliberadamente **não** definimos `statement_timeout`: ele mataria uma
 // migration legitimamente longa (criação de índice grande, backfill) no meio.
-// O teto de tempo total é responsabilidade do `preDeployTimeoutSeconds`, no
-// `railway.toml`.
+// O teto de tempo total é responsabilidade da janela do healthcheck, configurada
+// em cada app do Coolify.
 //
 // Vale apenas para o CLI do Prisma (migrate, db, seed). A aplicação em runtime
 // monta a própria conexão em `PrismaService` e não passa por aqui.

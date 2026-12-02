@@ -55,6 +55,7 @@ interface PrismaPassenger {
   congregationId: string;
   createdAt: Date;
   updatedAt: Date;
+  congregation: { circuitId: string };
 }
 
 interface PrismaEventPassengerDay {
@@ -159,6 +160,7 @@ function buildPassenger(overrides: Partial<PrismaPassenger> = {}): PrismaPasseng
     congregationId: overrides.congregationId ?? CONGREGATION_ID,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
+    congregation: overrides.congregation ?? { circuitId: 'circuit-1' },
   };
 }
 
@@ -323,6 +325,105 @@ describe('EventPassengersService', () => {
         },
         user,
       );
+    });
+
+    describe('passageiro novo, cadastrado na inscrição', () => {
+      const inline = { name: 'João Silva', rg: '12.345.678-X', phone: '11999999999' };
+      const circuitUser = (): JwtPayload => buildUser({ role: 'CIRCUIT_COORDINATOR', congregationId: null });
+
+      function mockInlineCreation(congregationId: string): void {
+        prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+        passengersServiceMock.create.mockResolvedValue({
+          id: PASSENGER_ID,
+          name: 'João Silva',
+          rg: DECRYPTED_RG,
+          phone: '11999999999',
+          observations: null,
+          congregationId,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+        prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger({ congregationId }));
+        prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
+        prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
+        prismaMock.eventPassenger.create.mockResolvedValue(buildEventPassenger({ congregationId }) as never);
+      }
+
+      it('deve cadastrar na congregação que o circuito escolheu e inscrever', async () => {
+        const user = circuitUser();
+        mockInlineCreation('other-congregation');
+
+        await service.create(EVENT_ID, user, { ...inline, congregationId: 'other-congregation' });
+
+        expect(passengersServiceMock.create).toHaveBeenCalledWith('other-congregation', inline, user);
+        expect(prismaMock.eventPassenger.create).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ congregationId: 'other-congregation' }) }),
+        );
+      });
+
+      it('deve exigir a congregação quando quem cadastra é do circuito e não tem congregação', async () => {
+        prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+
+        await expect(service.create(EVENT_ID, circuitUser(), inline)).rejects.toThrow(
+          new UnprocessableEntityException('Informe a congregação do passageiro novo'),
+        );
+        expect(passengersServiceMock.create).not.toHaveBeenCalled();
+      });
+
+      it('deve usar a congregação do coordenador do circuito quando ele tem uma e não escolheu outra', async () => {
+        const user = buildUser({ role: 'CIRCUIT_COORDINATOR', congregationId: CONGREGATION_ID });
+        mockInlineCreation(CONGREGATION_ID);
+
+        await service.create(EVENT_ID, user, inline);
+
+        expect(passengersServiceMock.create).toHaveBeenCalledWith(CONGREGATION_ID, inline, user);
+      });
+
+      it('deve deixar o coordenador do circuito com congregação escolher outra do circuito', async () => {
+        const user = buildUser({ role: 'CIRCUIT_COORDINATOR', congregationId: CONGREGATION_ID });
+        mockInlineCreation('other-congregation');
+
+        await service.create(EVENT_ID, user, { ...inline, congregationId: 'other-congregation' });
+
+        expect(passengersServiceMock.create).toHaveBeenCalledWith('other-congregation', inline, user);
+      });
+
+      it('deve recusar congregação de outro circuito (403), sem inscrever', async () => {
+        prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+        passengersServiceMock.create.mockRejectedValue(new ForbiddenException('Acesso negado a outro circuito'));
+
+        await expect(
+          service.create(EVENT_ID, circuitUser(), { ...inline, congregationId: 'congregation-other-circuit' }),
+        ).rejects.toThrow(ForbiddenException);
+        expect(prismaMock.eventPassenger.create).not.toHaveBeenCalled();
+      });
+
+      it('deve recusar o papel da congregação cadastrando em outra congregação (403)', async () => {
+        prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+
+        await expect(
+          service.create(EVENT_ID, buildUser(), { ...inline, congregationId: 'other-congregation' }),
+        ).rejects.toThrow(ForbiddenException);
+        expect(passengersServiceMock.create).not.toHaveBeenCalled();
+      });
+
+      it('deve aceitar o papel da congregação informando a própria congregação', async () => {
+        const user = buildUser();
+        mockInlineCreation(CONGREGATION_ID);
+
+        await service.create(EVENT_ID, user, { ...inline, congregationId: CONGREGATION_ID });
+
+        expect(passengersServiceMock.create).toHaveBeenCalledWith(CONGREGATION_ID, inline, user);
+      });
+
+      it('deve recusar o papel da congregação sem congregação vinculada (403)', async () => {
+        prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+
+        await expect(service.create(EVENT_ID, buildUser({ congregationId: null }), inline)).rejects.toThrow(
+          ForbiddenException,
+        );
+        expect(passengersServiceMock.create).not.toHaveBeenCalled();
+      });
     });
 
     it('deve auto-selecionar o único dia ACTIVE para ASSEMBLY (ignora dayIds)', async () => {
@@ -496,6 +597,33 @@ describe('EventPassengersService', () => {
       await expect(service.create(EVENT_ID, user, { passengerId: PASSENGER_ID })).rejects.toThrow(ForbiddenException);
     });
 
+    it('deve lançar ForbiddenException quando o passageiro é de outro circuito, mesmo para o circuito', async () => {
+      const user = buildUser({ role: 'CIRCUIT_COORDINATOR', congregationId: null });
+
+      prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+      prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger({ congregation: { circuitId: 'circuit-2' } }));
+
+      await expect(service.create(EVENT_ID, user, { passengerId: PASSENGER_ID })).rejects.toThrow(ForbiddenException);
+      expect(prismaMock.eventPassenger.create).not.toHaveBeenCalled();
+    });
+
+    it('deve permitir ao circuito inscrever passageiro já cadastrado de qualquer congregação do circuito', async () => {
+      const user = buildUser({ role: 'CIRCUIT_COORDINATOR', congregationId: null });
+      const passenger = buildPassenger({ congregationId: 'other-congregation' });
+
+      prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+      prismaMock.passenger.findUnique.mockResolvedValue(passenger);
+      prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
+      prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
+      prismaMock.eventPassenger.create.mockResolvedValue(buildEventPassenger() as never);
+
+      await service.create(EVENT_ID, user, { passengerId: PASSENGER_ID });
+
+      expect(prismaMock.eventPassenger.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ congregationId: 'other-congregation' }) }),
+      );
+    });
+
     it('deve lançar UnprocessableEntityException quando dia cancelado para congresso', async () => {
       const user = buildUser();
       const event = buildEvent({
@@ -517,11 +645,11 @@ describe('EventPassengersService', () => {
       );
     });
 
-    it('deve lançar UnprocessableEntityException quando dayIds ausente para congresso regional', async () => {
+    it('deve lançar UnprocessableEntityException quando dayIds ausente para congresso regional com vários dias', async () => {
       const user = buildUser();
       const event = buildEvent({
         type: 'REGIONAL_CONVENTION',
-        eventDays: [buildEventDay({ id: DAY_ID_1 })],
+        eventDays: [buildEventDay({ id: DAY_ID_1 }), buildEventDay({ id: DAY_ID_2, dayNumber: 2 })],
       });
       const passenger = buildPassenger();
 
@@ -531,6 +659,58 @@ describe('EventPassengersService', () => {
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
 
       await expect(service.create(EVENT_ID, user, { passengerId: PASSENGER_ID })).rejects.toThrow(
+        UnprocessableEntityException,
+      );
+    });
+
+    it.each(['OTHER', 'REGIONAL_CONVENTION'])(
+      'deve auto-selecionar o único dia ACTIVE para o tipo %s sem dayIds',
+      async (type) => {
+        const event = buildEvent({ type });
+
+        prismaMock.event.findUnique.mockResolvedValue(event as never);
+        prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
+        prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
+        prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
+        prismaMock.eventPassenger.create.mockResolvedValue(buildEventPassenger() as never);
+
+        await service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID });
+
+        expect(prismaMock.eventPassenger.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              eventPassengerDays: { create: [{ eventDayId: DAY_ID_1 }] },
+            }),
+          }),
+        );
+      },
+    );
+
+    it('deve dizer que não há dias ativos, e não pedir dayIds, quando o único dia do tipo Outro está cancelado', async () => {
+      const event = buildEvent({ type: 'OTHER', eventDays: [buildEventDay({ status: 'CANCELLED' })] });
+
+      prismaMock.event.findUnique.mockResolvedValue(event as never);
+      prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
+      prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
+      prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
+
+      await expect(service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID })).rejects.toThrow(
+        'O evento não possui dias ativos',
+      );
+    });
+
+    it('deve lançar UnprocessableEntityException quando dayIds ausente para o tipo Outro com vários dias', async () => {
+      const event = buildEvent({
+        type: 'OTHER',
+        eventDays: [buildEventDay({ id: DAY_ID_1 }), buildEventDay({ id: DAY_ID_2 })],
+      });
+
+      prismaMock.event.findUnique.mockResolvedValue(event as never);
+      prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
+      prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
+      prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
+
+      await expect(service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID })).rejects.toThrow(
         UnprocessableEntityException,
       );
     });
@@ -1366,6 +1546,22 @@ describe('EventPassengersService', () => {
       expect(encryptionMock.decrypt).toHaveBeenCalledTimes(2);
     });
 
+    it('deve usar a cidade e o estado do circuito quando o evento não os tem', async () => {
+      setupHappyPath();
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildEventWithCircuit(),
+        city: null,
+        state: null,
+        circuit: { name: 'SP019', city: 'Campinas', state: 'SP' },
+      } as never);
+
+      await service.exportPdf(CIRCUIT_ID, EVENT_ID, circuitUser(), BOARDING);
+
+      expect(pdfServiceMock.generatePassengerList).toHaveBeenCalledWith(
+        expect.objectContaining({ eventCity: 'Campinas', eventState: 'SP' }),
+      );
+    });
+
     it('deve chamar generatePassengerList com generatedByName e variant corretos', async () => {
       setupHappyPath();
 
@@ -1407,6 +1603,21 @@ describe('EventPassengersService', () => {
 
       expect(pdfServiceMock.generatePassengerList).toHaveBeenCalledWith(
         expect.objectContaining({ eventTitle: 'Congresso Felicidade Eterna' }),
+      );
+    });
+
+    it('deve usar só o título do evento, sem prefixo, para eventos do tipo OTHER', async () => {
+      prismaMock.event.findUnique.mockResolvedValue(
+        buildEventWithCircuit({ type: 'OTHER', title: 'Retiro de Jovens' }) as never,
+      );
+      prismaMock.user.findUnique.mockResolvedValue({ name: 'João Coordenador' } as never);
+      prismaMock.eventPassenger.count.mockResolvedValue(1);
+      prismaMock.eventPassenger.findMany.mockResolvedValue([buildEnrollment()] as never);
+
+      await service.exportPdf(CIRCUIT_ID, EVENT_ID, circuitUser(), BOARDING);
+
+      expect(pdfServiceMock.generatePassengerList).toHaveBeenCalledWith(
+        expect.objectContaining({ eventTitle: 'Retiro de Jovens' }),
       );
     });
 

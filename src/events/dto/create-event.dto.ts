@@ -1,5 +1,33 @@
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString, Length, Matches, Min, ValidateIf } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsEnum,
+  IsISO8601,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  Min,
+  ValidateIf,
+  ValidateNested,
+} from 'class-validator';
+import { CALENDAR_DATE_MESSAGE, CALENDAR_DATE_REGEX } from '../../common/validators/calendar-date.constants';
+import { CreateEventDayDto, MAX_EVENT_DAYS } from '../../event-days/dto/create-event-day.dto';
 import { EventType } from '../../generated/prisma/enums';
+import { requiresEndDate, usesEndDate } from '../event-type.util';
+
+function isPresent(value: string | null | undefined): boolean {
+  return value !== undefined && value !== null;
+}
+
+/** Com `days`, os dias vêm dele: `date`, `endDate`, `departureTime` e `returnTime` (formato legado) deixam de valer. */
+function usesLegacyDays(o: CreateEventDto): boolean {
+  return o.days === undefined || o.days === null;
+}
 
 export class CreateEventDto {
   @IsString()
@@ -15,11 +43,13 @@ export class CreateEventDto {
   ticketPrice!: number;
 
   @IsString()
-  @IsNotEmpty()
+  @Matches(CALENDAR_DATE_REGEX, { message: CALENDAR_DATE_MESSAGE })
+  @IsISO8601({ strict: true }, { message: CALENDAR_DATE_MESSAGE })
   registrationDeadline!: string;
 
   @IsString()
-  @IsNotEmpty()
+  @Matches(CALENDAR_DATE_REGEX, { message: CALENDAR_DATE_MESSAGE })
+  @IsISO8601({ strict: true }, { message: CALENDAR_DATE_MESSAGE })
   paymentDeadline!: string;
 
   @IsString()
@@ -27,41 +57,61 @@ export class CreateEventDto {
   @Length(2, 200)
   venue!: string;
 
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @Length(2, 300)
-  address!: string;
+  address?: string;
 
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @Length(2, 100)
-  city!: string;
+  city?: string;
 
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
   @Length(2, 2)
-  state!: string;
+  state?: string;
 
   @IsOptional()
   @IsString()
   observations?: string;
 
-  @IsString()
-  @IsNotEmpty()
-  date!: string;
+  /** Dias de viagem, de 1 a 14, datas únicas; gravados ordenados por data. Substitui `date`/`endDate`/horários. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_EVENT_DAYS)
+  @ValidateNested({ each: true })
+  @Type(() => CreateEventDayDto)
+  days?: CreateEventDayDto[];
 
-  @ValidateIf((o: CreateEventDto) => o.type === EventType.REGIONAL_CONVENTION)
+  @ValidateIf(usesLegacyDays)
   @IsString()
-  @IsNotEmpty()
+  @Matches(CALENDAR_DATE_REGEX, { message: CALENDAR_DATE_MESSAGE })
+  @IsISO8601({ strict: true }, { message: CALENDAR_DATE_MESSAGE })
+  date?: string;
+
+  @ValidateIf(
+    (o: CreateEventDto) =>
+      usesLegacyDays(o) && (requiresEndDate(o.type) || (usesEndDate(o.type) && isPresent(o.endDate))),
+  )
+  @IsString()
+  @Matches(CALENDAR_DATE_REGEX, { message: CALENDAR_DATE_MESSAGE })
+  @IsISO8601({ strict: true }, { message: CALENDAR_DATE_MESSAGE })
   endDate?: string;
 
+  @ValidateIf(usesLegacyDays)
   @IsString()
   @IsNotEmpty()
   @Matches(/^\d{2}:\d{2}$/, { message: 'departureTime deve estar no formato HH:mm' })
-  departureTime!: string;
+  departureTime?: string;
 
+  @ValidateIf(usesLegacyDays)
   @IsString()
   @IsNotEmpty()
   @Matches(/^\d{2}:\d{2}$/, { message: 'returnTime deve estar no formato HH:mm' })
-  returnTime!: string;
+  returnTime?: string;
 }

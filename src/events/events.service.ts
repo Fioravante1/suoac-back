@@ -1,4 +1,5 @@
 import {
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -7,30 +8,27 @@ import {
 } from '@nestjs/common';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import type { EventDayResponse } from '../event-days/interfaces/event-day-response.interface';
-import { EventStatus, EventType } from '../generated/prisma/enums';
+import { Prisma } from '../generated/prisma/client';
+import { EventDayStatus, EventStatus, EventType } from '../generated/prisma/enums';
+import { buildEventDayLabel } from '../event-days/event-day-label.util';
 import { PrismaService } from '../prisma/prisma.service';
+import type { CreateEventDayDto } from '../event-days/dto/create-event-day.dto';
 import type { CreateEventDto } from './dto/create-event.dto';
 import type { TransitionEventStatusDto } from './dto/transition-event-status.dto';
 import type { UpdateEventDto } from './dto/update-event.dto';
-import type { EventResponse } from './interfaces/event-response.interface';
-
-const WEEKDAYS_PT = [
-  'Domingo',
-  'Segunda-feira',
-  'Terça-feira',
-  'Quarta-feira',
-  'Quinta-feira',
-  'Sexta-feira',
-  'Sábado',
-];
+import { addEventDays, countEventDays, MAX_OTHER_EVENT_DAYS, requiresEndDate, usesEndDate } from './event-type.util';
+import { endOfDayInEventTimezone, notEndedEventWhere, startOfTodayInEventTimezone } from './event-calendar.util';
+import type { EventResponse, EventWithDaysResponse } from './interfaces/event-response.interface';
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
   DRAFT: ['OPEN'],
   OPEN: ['CLOSED', 'CANCELLED'],
-  CLOSED: ['FINISHED'],
+  // Reabrir (CLOSED -> OPEN) so antes do prazo: a regra esta em `transitionStatus`.
+  CLOSED: ['OPEN', 'FINISHED'],
   FINISHED: [],
   CANCELLED: [],
 };
@@ -70,6 +68,124 @@ const ROLE_RESTRICTED_FIELDS: Record<string, Record<string, string>> = {
   },
 };
 
+/** Nome do papel como o usuário o conhece: a mensagem de erro não expõe o identificador cru. */
+const ROLE_LABELS: Record<string, string> = {
+  CIRCUIT_COORDINATOR: 'o Coordenador do arranjo de ônibus no circuito',
+};
+
+/** Os dias do evento na ordem em que acontecem: detalhe, listagem e evento atual usam a mesma. */
+const EVENT_CANCELLATION = { cancelledBy: { select: { id: true, name: true } } } as const satisfies Prisma.EventInclude;
+const EVENT_DAYS_IN_ORDER = {
+  ...EVENT_CANCELLATION,
+  eventDays: { orderBy: { dayNumber: 'asc' } },
+} satisfies Prisma.EventInclude;
+
+/** Ordem dos passos da regra do evento atual: o primeiro status com candidato vence. */
+const CURRENT_EVENT_STATUS_PRIORITY: readonly EventStatus[] = [EventStatus.OPEN, EventStatus.CLOSED, EventStatus.DRAFT];
+
+interface CurrentEventCandidate {
+  status: EventStatus;
+  createdAt: Date;
+  updatedAt: Date;
+  eventDays: Array<{ date: Date }>;
+}
+
+/** Evento sem dias vai para o fim da fila do seu passo. */
+function firstDayTime(event: CurrentEventCandidate): number {
+  if (event.eventDays.length === 0) {
+    return Number.MAX_SAFE_INTEGER;
+  }
+
+  return Math.min(...event.eventDays.map((day) => day.date.getTime()));
+}
+
+/**
+ * Ordena os candidatos pelos passos da regra: status na ordem de
+ * `CURRENT_EVENT_STATUS_PRIORITY`; dentro de `OPEN` e `CLOSED`, o de primeiro dia
+ * mais cedo; dentro de `DRAFT`, o atualizado por ultimo. O empate final pelo
+ * criado por ultimo so existe para a resposta ser deterministica.
+ */
+function compareCurrentEventCandidates(a: CurrentEventCandidate, b: CurrentEventCandidate): number {
+  const byStatus = CURRENT_EVENT_STATUS_PRIORITY.indexOf(a.status) - CURRENT_EVENT_STATUS_PRIORITY.indexOf(b.status);
+
+  if (byStatus !== 0) {
+    return byStatus;
+  }
+
+  const byStep =
+    a.status === EventStatus.DRAFT ? b.updatedAt.getTime() - a.updatedAt.getTime() : firstDayTime(a) - firstDayTime(b);
+
+  if (byStep !== 0) {
+    return byStep;
+  }
+
+  return b.createdAt.getTime() - a.createdAt.getTime();
+}
+
+/**
+ * Marcos das inscrições gravados junto com a troca manual de status: a publicação do
+ * rascunho abre as inscrições, e `OPEN -> CLOSED` as encerra antes do prazo. Reabrir
+ * (`CLOSED -> OPEN`) apaga o encerramento; a abertura continua a primeira. Quando o
+ * ciclo de vida encerra no prazo, o marco é gravado por ele (`EventLifecycleService`).
+ */
+function registrationMilestones(from: EventStatus, to: EventStatus, now: Date): Prisma.EventUpdateInput {
+  if (from === EventStatus.DRAFT && to === EventStatus.OPEN) {
+    return { publishedAt: now };
+  }
+
+  if (from === EventStatus.OPEN && to === EventStatus.CLOSED) {
+    return { registrationClosedAt: now };
+  }
+
+  if (from === EventStatus.CLOSED && to === EventStatus.OPEN) {
+    return { registrationClosedAt: null };
+  }
+
+  return {};
+}
+
+interface EventRecord {
+  id: string;
+  title: string;
+  type: string;
+  ticketPrice: unknown;
+  status: string;
+  registrationDeadline: Date;
+  paymentDeadline: Date;
+  publishedAt: Date | null;
+  registrationClosedAt: Date | null;
+  cancelledAt: Date | null;
+  cancelledBy: { id: string; name: string } | null;
+  venue: string;
+  address: string | null;
+  city: string | null;
+  state: string | null;
+  observations: string | null;
+  circuitId: string;
+  createdById: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface EventDayCreateData {
+  dayNumber: number;
+  date: Date;
+  label: string;
+  departureTime: string;
+  returnTime: string;
+}
+
+interface EventDayRecord {
+  id: string;
+  dayNumber: number;
+  date: Date;
+  label: string;
+  departureTime: string;
+  returnTime: string;
+  status: string;
+  eventId: string;
+}
+
 @Injectable()
 export class EventsService {
   private readonly logger = new Logger(EventsService.name);
@@ -79,20 +195,10 @@ export class EventsService {
     private readonly auditLogService: AuditLogService,
   ) {}
 
-  async create(circuitId: string, user: JwtPayload, dto: CreateEventDto): Promise<EventResponse> {
+  async create(circuitId: string, user: JwtPayload, dto: CreateEventDto): Promise<EventWithDaysResponse> {
     await this.ensureCircuitExists(circuitId);
 
-    const startDate = new Date(`${dto.date}T00:00:00Z`);
-
-    if (dto.type === EventType.REGIONAL_CONVENTION && !dto.endDate) {
-      throw new UnprocessableEntityException('endDate é obrigatório para congressos regionais');
-    }
-
-    if (dto.type === EventType.REGIONAL_CONVENTION && dto.endDate && new Date(`${dto.endDate}T00:00:00Z`) < startDate) {
-      throw new UnprocessableEntityException('endDate deve ser maior ou igual a date');
-    }
-
-    const days = this.generateDays(dto);
+    const days = dto.days ? this.buildExplicitDays(dto.type, dto.days) : this.generateDays(dto);
 
     const event = await this.prisma.client.event.create({
       data: {
@@ -100,12 +206,12 @@ export class EventsService {
         type: dto.type,
         ticketPrice: dto.ticketPrice,
         status: 'DRAFT',
-        registrationDeadline: new Date(dto.registrationDeadline),
-        paymentDeadline: new Date(dto.paymentDeadline),
+        registrationDeadline: endOfDayInEventTimezone(dto.registrationDeadline),
+        paymentDeadline: endOfDayInEventTimezone(dto.paymentDeadline),
         venue: dto.venue,
-        address: dto.address,
-        city: dto.city,
-        state: dto.state.toUpperCase(),
+        address: dto.address ?? null,
+        city: dto.city ?? null,
+        state: dto.state?.toUpperCase() ?? null,
         observations: dto.observations ?? null,
         circuitId,
         createdById: user.sub,
@@ -113,7 +219,7 @@ export class EventsService {
           create: days,
         },
       },
-      include: { eventDays: { orderBy: { dayNumber: 'asc' } } },
+      include: EVENT_DAYS_IN_ORDER,
     });
 
     this.logger.log(`Evento criado — id=${event.id}, title="${event.title}", circuitId=${circuitId}`);
@@ -123,7 +229,71 @@ export class EventsService {
         newValues: event as unknown as Record<string, unknown>,
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: event.id }, 'Falha ao gravar audit log'));
-    return this.toResponse(event, true);
+    return this.toResponseWithDays(event);
+  }
+
+  /**
+   * Copia apenas a configuração do evento e seus dias numa escrita aninhada atômica.
+   * Datas antigas permanecem para edição; marcos e relações operacionais não são herdados.
+   */
+  async duplicate(id: string, user: JwtPayload): Promise<EventWithDaysResponse> {
+    if (!isCircuitRole(user.role)) {
+      throw new ForbiddenException('Apenas papéis do circuito podem duplicar eventos');
+    }
+
+    // O contrato de duplicação oculta a existência de eventos de outros circuitos com 404.
+    const source = await this.prisma.client.event.findFirst({
+      where: { id, circuitId: user.circuitId },
+      include: EVENT_DAYS_IN_ORDER,
+    });
+
+    if (!source) {
+      this.logger.warn(`Evento não encontrado para duplicação — id=${id}, circuitId=${user.circuitId}`);
+      throw new NotFoundException('Evento não encontrado');
+    }
+
+    const duplicatedDays = source.eventDays.map((day) => ({
+      dayNumber: day.dayNumber,
+      date: day.date,
+      label: day.label,
+      departureTime: day.departureTime,
+      returnTime: day.returnTime,
+      status: EventDayStatus.ACTIVE,
+    }));
+
+    const duplicated = await this.prisma.client.event.create({
+      data: {
+        title: source.title,
+        type: source.type,
+        ticketPrice: source.ticketPrice,
+        status: EventStatus.DRAFT,
+        registrationDeadline: source.registrationDeadline,
+        paymentDeadline: source.paymentDeadline,
+        venue: source.venue,
+        address: source.address,
+        city: source.city,
+        state: source.state,
+        observations: source.observations,
+        circuitId: source.circuitId,
+        createdById: user.sub,
+        publishedAt: null,
+        registrationClosedAt: null,
+        cancelledAt: null,
+        cancelledById: null,
+        eventDays: { create: duplicatedDays },
+      },
+      include: EVENT_DAYS_IN_ORDER,
+    });
+
+    this.logger.log(`Evento duplicado — sourceId=${source.id}, id=${duplicated.id}, circuitId=${source.circuitId}`);
+    void this.auditLogService
+      .log('CREATE', 'Event', duplicated.id, user.sub, {
+        oldValues: null,
+        newValues: { ...duplicated, duplicatedFromEventId: source.id } as unknown as Record<string, unknown>,
+      })
+      .catch((err: unknown) => this.logger.error({ err, entityId: duplicated.id }, 'Falha ao gravar audit log'));
+
+    return this.toResponseWithDays(duplicated);
   }
 
   async findByCircuit(
@@ -132,12 +302,17 @@ export class EventsService {
     limit: number,
     user: JwtPayload,
     status?: EventStatus,
-  ): Promise<PaginatedResponse<EventResponse>> {
+  ): Promise<PaginatedResponse<EventWithDaysResponse>> {
     await this.ensureCircuitExists(circuitId);
 
     this.logger.debug(`Listando eventos — circuitId=${circuitId}, page=${page}, limit=${limit}, role=${user.role}`);
 
     const isRestricted = !isCircuitRole(user.role);
+    // O filtro explícito não pode abrir uma exceção à privacidade dos rascunhos.
+    if (isRestricted && status === EventStatus.DRAFT) {
+      return { data: [], meta: { total: 0, page, limit, totalPages: 0 } };
+    }
+
     const where = {
       circuitId,
       ...(status ? { status } : isRestricted && { status: { not: EventStatus.DRAFT } }),
@@ -146,7 +321,8 @@ export class EventsService {
     const [data, total] = await Promise.all([
       this.prisma.client.event.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        include: EVENT_DAYS_IN_ORDER,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -154,7 +330,7 @@ export class EventsService {
     ]);
 
     return {
-      data: data.map((e) => this.toResponse(e)),
+      data: data.map((e) => this.toResponseWithDays(e)),
       meta: {
         total,
         page,
@@ -164,10 +340,56 @@ export class EventsService {
     };
   }
 
-  async findOne(id: string, user: JwtPayload): Promise<EventResponse> {
+  /**
+   * Evento atual do circuito, pela regra do evento padrao do painel:
+   *
+   * 1. `OPEN`, o de primeiro dia mais cedo;
+   * 2. `CLOSED` que ainda nao terminou (mesma condicao do `EventLifecycleService`),
+   *    o de primeiro dia mais cedo;
+   * 3. `DRAFT` atualizado por ultimo, so para os papeis do circuito;
+   * 4. nenhum: `null`.
+   *
+   * `FINISHED` e `CANCELLED` nunca sao o evento atual: so ficam selecionados por
+   * escolha explicita do usuario, que o front guarda.
+   *
+   * @param now Momento de referencia (injetavel para testes).
+   */
+  async findCurrent(
+    circuitId: string,
+    user: JwtPayload,
+    now: Date = new Date(),
+  ): Promise<EventWithDaysResponse | null> {
+    await this.ensureCircuitExists(circuitId);
+
+    const todayStart = startOfTodayInEventTimezone(now);
+    const canSeeDrafts = isCircuitRole(user.role);
+
+    const candidates = await this.prisma.client.event.findMany({
+      where: {
+        circuitId,
+        OR: [
+          { status: EventStatus.OPEN },
+          { status: EventStatus.CLOSED, ...notEndedEventWhere(todayStart) },
+          ...(canSeeDrafts ? [{ status: EventStatus.DRAFT }] : []),
+        ],
+      },
+      include: EVENT_DAYS_IN_ORDER,
+    });
+
+    const [current] = [...candidates].sort(compareCurrentEventCandidates);
+
+    this.logger.debug(
+      `Evento atual — circuitId=${circuitId}, role=${user.role}, candidatos=${candidates.length}, ` +
+        `eventId=${current?.id ?? 'nenhum'}`,
+    );
+
+    return current ? this.toResponseWithDays(current) : null;
+  }
+
+  async findOne(id: string, user: JwtPayload): Promise<EventWithDaysResponse> {
     const event = await this.prisma.client.event.findUnique({
       where: { id },
-      include: { eventDays: { orderBy: { dayNumber: 'asc' } } },
+      include: EVENT_DAYS_IN_ORDER,
     });
 
     if (!event) {
@@ -182,11 +404,11 @@ export class EventsService {
       throw new NotFoundException('Evento não encontrado');
     }
 
-    return this.toResponse(event, true);
+    return this.toResponseWithDays(event);
   }
 
   async update(id: string, dto: UpdateEventDto, user: JwtPayload): Promise<EventResponse> {
-    const existing = await this.prisma.client.event.findUnique({ where: { id } });
+    const existing = await this.prisma.client.event.findUnique({ where: { id }, include: EVENT_CANCELLATION });
 
     if (!existing) {
       this.logger.warn(`Evento não encontrado — id=${id}`);
@@ -201,7 +423,14 @@ export class EventsService {
 
     if (forbiddenFields.length > 0) {
       throw new UnprocessableEntityException(
-        `Campos não editáveis no status ${existing.status}: ${forbiddenFields.join(', ')}`,
+        fieldErrorBody(422, `Campos não editáveis no status ${existing.status}: ${forbiddenFields.join(', ')}`, {
+          field: forbiddenFields[0],
+          fields: forbiddenFields.map((field) => ({
+            field,
+            message: `Campo não editável no status ${existing.status}`,
+          })),
+          code: EVENT_ERROR_CODES.FIELD_NOT_EDITABLE,
+        }),
       );
     }
 
@@ -211,8 +440,21 @@ export class EventsService {
       : [];
 
     if (restrictedFields.length > 0) {
+      const requiredRole = restrictions![restrictedFields[0]!]!;
+
       throw new ForbiddenException(
-        `Apenas ${restrictions![restrictedFields[0]!]!} pode editar: ${restrictedFields.join(', ')}`,
+        fieldErrorBody(
+          403,
+          `Apenas ${ROLE_LABELS[requiredRole] ?? requiredRole} pode editar: ${restrictedFields.join(', ')}`,
+          {
+            field: restrictedFields[0],
+            fields: restrictedFields.map((field) => ({
+              field,
+              message: `Apenas ${ROLE_LABELS[requiredRole] ?? requiredRole} pode editar este campo`,
+            })),
+            code: EVENT_ERROR_CODES.FIELD_ROLE_RESTRICTED,
+          },
+        ),
       );
     }
 
@@ -221,14 +463,17 @@ export class EventsService {
       data: {
         ...(dto.title !== undefined && { title: dto.title }),
         ...(dto.ticketPrice !== undefined && { ticketPrice: dto.ticketPrice }),
-        ...(dto.registrationDeadline !== undefined && { registrationDeadline: new Date(dto.registrationDeadline) }),
-        ...(dto.paymentDeadline !== undefined && { paymentDeadline: new Date(dto.paymentDeadline) }),
+        ...(dto.registrationDeadline !== undefined && {
+          registrationDeadline: endOfDayInEventTimezone(dto.registrationDeadline),
+        }),
+        ...(dto.paymentDeadline !== undefined && { paymentDeadline: endOfDayInEventTimezone(dto.paymentDeadline) }),
         ...(dto.venue !== undefined && { venue: dto.venue }),
         ...(dto.address !== undefined && { address: dto.address }),
         ...(dto.city !== undefined && { city: dto.city }),
-        ...(dto.state !== undefined && { state: dto.state.toUpperCase() }),
+        ...(dto.state !== undefined && { state: dto.state?.toUpperCase() ?? null }),
         ...(dto.observations !== undefined && { observations: dto.observations }),
       },
+      include: EVENT_CANCELLATION,
     });
 
     this.logger.log(`Evento atualizado — id=${id}`);
@@ -266,9 +511,23 @@ export class EventsService {
       throw new UnprocessableEntityException('O evento deve ter pelo menos 1 dia ativo para ser aberto');
     }
 
-    const updated = await this.prisma.client.event.update({
-      where: { id },
-      data: { status: dto.status },
+    // Reabrir depois do prazo não dura: o ciclo de vida encerraria de novo na hora seguinte, e o
+    // prazo não pode ser alterado com as inscrições encerradas. Com o evento já terminado também
+    // não: o prazo pode ter sido posto depois do evento, e o ciclo de vida o finalizaria.
+    const now = new Date();
+    const isReopening = existing.status === EventStatus.CLOSED && dto.status === EventStatus.OPEN;
+
+    if (isReopening && existing.registrationDeadline < now) {
+      throw new UnprocessableEntityException('O prazo de inscrição já passou: não é possível reabrir as inscrições');
+    }
+
+    if (isReopening && !(await this.hasNotEnded(id, now))) {
+      throw new UnprocessableEntityException('O evento já terminou: não é possível reabrir as inscrições');
+    }
+
+    const updated = await this.updateWhileStatus(id, existing.status, {
+      status: dto.status,
+      ...registrationMilestones(existing.status, dto.status, now),
     });
 
     this.logger.log(`Status do evento alterado — id=${id}, ${existing.status} → ${dto.status}`);
@@ -279,6 +538,35 @@ export class EventsService {
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
     return this.toResponse(updated);
+  }
+
+  private async hasNotEnded(id: string, now: Date): Promise<boolean> {
+    const count = await this.prisma.client.event.count({
+      where: { id, ...notEndedEventWhere(startOfTodayInEventTimezone(now)) },
+    });
+
+    return count > 0;
+  }
+
+  /**
+   * Grava a troca só se o evento ainda está no status lido. Uma escrita incondicional
+   * sobrescreveria outra troca feita no meio, como o ciclo de vida finalizando o evento, e o
+   * evento voltaria a um status que já deixou.
+   */
+  private async updateWhileStatus(
+    id: string,
+    status: EventStatus,
+    data: Prisma.EventUpdateInput,
+  ): Promise<EventRecord> {
+    try {
+      return await this.prisma.client.event.update({ where: { id, status }, data, include: EVENT_CANCELLATION });
+    } catch (err: unknown) {
+      if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025')) {
+        throw err;
+      }
+
+      throw new ConflictException('O status do evento mudou nesse meio-tempo. Confira o evento e tente de novo.');
+    }
   }
 
   async remove(id: string, user: JwtPayload): Promise<void> {
@@ -307,7 +595,7 @@ export class EventsService {
   }
 
   async cancel(id: string, user: JwtPayload): Promise<EventResponse> {
-    const event = await this.prisma.client.event.findUnique({ where: { id } });
+    const event = await this.prisma.client.event.findUnique({ where: { id }, include: EVENT_CANCELLATION });
 
     if (!event) {
       this.logger.warn(`Evento não encontrado — id=${id}`);
@@ -330,7 +618,8 @@ export class EventsService {
     const [updatedEvent] = await this.prisma.client.$transaction([
       this.prisma.client.event.update({
         where: { id },
-        data: { status: 'CANCELLED' },
+        data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.sub },
+        include: EVENT_CANCELLATION,
       }),
       this.prisma.client.eventDay.updateMany({
         where: { eventId: id, status: 'ACTIVE' },
@@ -352,86 +641,82 @@ export class EventsService {
     return this.toResponse(updatedEvent);
   }
 
-  private generateDays(dto: CreateEventDto): Array<{
-    dayNumber: number;
-    date: Date;
-    label: string;
-    departureTime: string;
-    returnTime: string;
-  }> {
-    const days: Array<{
-      dayNumber: number;
-      date: Date;
-      label: string;
-      departureTime: string;
-      returnTime: string;
-    }> = [];
-
-    const startDate = new Date(`${dto.date}T00:00:00Z`);
-
-    if (dto.type === EventType.ASSEMBLY) {
-      const weekday = WEEKDAYS_PT[startDate.getUTCDay()]!;
-      days.push({
-        dayNumber: 1,
-        date: startDate,
-        label: `Dia 1 - ${weekday}`,
-        departureTime: dto.departureTime,
-        returnTime: dto.returnTime,
-      });
-    } else {
-      const endDate = new Date(`${dto.endDate!}T00:00:00Z`);
-      let dayNumber = 1;
-      const current = new Date(startDate);
-
-      while (current <= endDate) {
-        const weekday = WEEKDAYS_PT[current.getUTCDay()]!;
-        days.push({
-          dayNumber,
-          date: new Date(current),
-          label: `Dia ${dayNumber} - ${weekday}`,
-          departureTime: dto.departureTime,
-          returnTime: dto.returnTime,
-        });
-        dayNumber++;
-        current.setUTCDate(current.getUTCDate() + 1);
-      }
+  /**
+   * Dias do formato `days[]`: o `ASSEMBLY` tem exatamente 1, as datas não se repetem e a
+   * numeração segue a ordem das datas, não a do payload.
+   */
+  private buildExplicitDays(type: EventType, input: CreateEventDayDto[]): EventDayCreateData[] {
+    if (type === EventType.ASSEMBLY && input.length !== 1) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'Uma assembleia tem exatamente 1 dia', { field: 'days' }),
+      );
     }
 
-    return days;
+    if (new Set(input.map((day) => day.date)).size !== input.length) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'As datas dos dias do evento não podem se repetir', { field: 'days' }),
+      );
+    }
+
+    return [...input]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((day, index) => {
+        const date = new Date(`${day.date}T00:00:00Z`);
+
+        return {
+          dayNumber: index + 1,
+          date,
+          label: buildEventDayLabel(index + 1, date),
+          departureTime: day.departureTime,
+          returnTime: day.returnTime,
+        };
+      });
   }
 
-  private toResponse(
-    event: {
-      id: string;
-      title: string;
-      type: string;
-      ticketPrice: unknown;
-      status: string;
-      registrationDeadline: Date;
-      paymentDeadline: Date;
-      venue: string;
-      address: string;
-      city: string;
-      state: string;
-      observations: string | null;
-      circuitId: string;
-      createdById: string;
-      createdAt: Date;
-      updatedAt: Date;
-      eventDays?: Array<{
-        id: string;
-        dayNumber: number;
-        date: Date;
-        label: string;
-        departureTime: string;
-        returnTime: string;
-        status: string;
-        eventId: string;
-      }>;
-    },
-    includeDays = false,
-  ): EventResponse {
-    const response: EventResponse = {
+  /** Formato legado: `date` a `endDate` (conforme o tipo), com os mesmos horários em todos os dias. */
+  private generateDays(dto: CreateEventDto): EventDayCreateData[] {
+    // O DTO só dispensa estes campos quando `days` vem; aqui `days` não veio.
+    const { date: startIso, departureTime, returnTime } = dto;
+
+    if (!startIso || !departureTime || !returnTime) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'Informe days ou date, departureTime e returnTime', { field: 'days' }),
+      );
+    }
+
+    if (requiresEndDate(dto.type) && !dto.endDate) {
+      throw new UnprocessableEntityException('endDate é obrigatório para congressos regionais');
+    }
+
+    if (
+      usesEndDate(dto.type) &&
+      dto.endDate &&
+      new Date(`${dto.endDate}T00:00:00Z`) < new Date(`${startIso}T00:00:00Z`)
+    ) {
+      throw new UnprocessableEntityException('endDate deve ser maior ou igual a date');
+    }
+
+    const totalDays = countEventDays(dto.type, startIso, dto.endDate);
+
+    if (dto.type === EventType.OTHER && totalDays > MAX_OTHER_EVENT_DAYS) {
+      throw new UnprocessableEntityException(`Um evento do tipo Outro tem no máximo ${MAX_OTHER_EVENT_DAYS} dias`);
+    }
+
+    return Array.from({ length: totalDays }, (_, offset) => {
+      const date = addEventDays(startIso, offset);
+
+      return {
+        dayNumber: offset + 1,
+        date,
+        label: buildEventDayLabel(offset + 1, date),
+        departureTime,
+        returnTime,
+      };
+    });
+  }
+
+  private toResponse(event: EventRecord): EventResponse {
+    return {
       id: event.id,
       title: event.title,
       type: event.type,
@@ -439,6 +724,10 @@ export class EventsService {
       status: event.status,
       registrationDeadline: event.registrationDeadline,
       paymentDeadline: event.paymentDeadline,
+      publishedAt: event.publishedAt,
+      registrationClosedAt: event.registrationClosedAt,
+      cancelledAt: event.cancelledAt,
+      cancelledBy: event.cancelledBy ? { id: event.cancelledBy.id, name: event.cancelledBy.name } : null,
       venue: event.venue,
       address: event.address,
       city: event.city,
@@ -449,24 +738,17 @@ export class EventsService {
       createdAt: event.createdAt,
       updatedAt: event.updatedAt,
     };
-
-    if (includeDays && event.eventDays) {
-      response.days = event.eventDays.map((d) => this.toDayResponse(d));
-    }
-
-    return response;
   }
 
-  private toDayResponse(day: {
-    id: string;
-    dayNumber: number;
-    date: Date;
-    label: string;
-    departureTime: string;
-    returnTime: string;
-    status: string;
-    eventId: string;
-  }): EventDayResponse {
+  /** Recebe os dias ja na ordem de `EVENT_DAYS_IN_ORDER`. */
+  private toResponseWithDays(event: EventRecord & { eventDays: EventDayRecord[] }): EventWithDaysResponse {
+    return {
+      ...this.toResponse(event),
+      days: event.eventDays.map((day) => this.toDayResponse(day)),
+    };
+  }
+
+  private toDayResponse(day: EventDayRecord): EventDayResponse {
     return {
       id: day.id,
       dayNumber: day.dayNumber,

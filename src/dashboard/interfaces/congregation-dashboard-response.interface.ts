@@ -15,9 +15,9 @@ export interface DashboardEventInfo {
   registrationDeadline: Date;
   paymentDeadline: Date;
   venue: string;
-  address: string;
-  city: string;
-  state: string;
+  address: string | null;
+  city: string | null;
+  state: string | null;
   days: DashboardEventDayInfo[];
 }
 

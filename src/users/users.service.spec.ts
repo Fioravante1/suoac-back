@@ -89,6 +89,7 @@ function buildUserRaw(
   sessionVersion: number;
   termsAcceptedAt: Date | null;
   termsVersion: string | null;
+  passwordChangedAt: Date | null;
   circuitId: string;
   congregationId: string | null;
   createdAt: Date;
@@ -107,6 +108,7 @@ function buildUserRaw(
     sessionVersion: overrides.sessionVersion ?? 0,
     termsAcceptedAt: null,
     termsVersion: null,
+    passwordChangedAt: null,
     circuitId: overrides.circuitId ?? CIRCUIT_ID,
     congregationId: overrides.congregationId ?? CONGREGATION_ID,
     createdAt: new Date('2026-01-01T00:00:00Z'),
@@ -404,6 +406,7 @@ describe('UsersService', () => {
       expect(updateData.mustChangePassword).toBe(true);
       expect(updateData.sessionVersion).toEqual({ increment: 1 });
       expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
+      expect(prismaMock.passwordChangeAttempt.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
     });
 
     it('nao deve alterar mustChangePassword nem encerrar sessoes quando update sem senha', async () => {
@@ -419,6 +422,7 @@ describe('UsersService', () => {
       expect(updateData).not.toHaveProperty('mustChangePassword');
       expect(updateData).not.toHaveProperty('sessionVersion');
       expect(prismaMock.session.deleteMany).not.toHaveBeenCalled();
+      expect(prismaMock.passwordChangeAttempt.deleteMany).not.toHaveBeenCalled();
     });
 
     it('deve validar congregacao ao atualizar congregationId', async () => {

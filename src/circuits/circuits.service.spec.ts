@@ -58,17 +58,104 @@ describe('CircuitsService', () => {
 
   // ── findOwn ──────────────────────────────────────────────────
   describe('findOwn', () => {
-    it('deve retornar o circuito do usuário', async () => {
-      const expected = buildCircuit();
+    beforeEach(() => {
       prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.congregation.count.mockResolvedValue(12);
+      prismaMock.user.findMany.mockResolvedValue([]);
+    });
+
+    it('deve retornar o circuito do usuário com a contagem de congregações e os assistentes', async () => {
+      prismaMock.user.findMany.mockResolvedValue([{ id: 'assistant-1', name: 'Paulo Santos' }] as never);
 
       const result = await service.findOwn(buildUser());
 
-      expect(result).toEqual(expected);
+      expect(result).toEqual({
+        ...buildCircuit(),
+        congregationCount: 12,
+        assistants: [{ id: 'assistant-1', name: 'Paulo Santos' }],
+      });
       expect(prismaMock.circuit.findUnique).toHaveBeenCalledWith({
         where: { id: CIRCUIT_ID },
         select: expect.any(Object),
       });
+    });
+
+    it('deve contar só as congregações ativas do circuito do usuário', async () => {
+      await service.findOwn(buildUser());
+
+      expect(prismaMock.congregation.count).toHaveBeenCalledWith({ where: { circuitId: CIRCUIT_ID, isActive: true } });
+    });
+
+    it('deve buscar só assistentes ativos do circuito, em ordem estável', async () => {
+      await service.findOwn(buildUser());
+
+      expect(prismaMock.user.findMany).toHaveBeenCalledWith({
+        where: { circuitId: CIRCUIT_ID, role: 'CIRCUIT_ASSISTANT', isActive: true },
+        select: { id: true, name: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      });
+    });
+
+    it('deve devolver todos os assistentes quando há mais de um, na ordem da consulta', async () => {
+      prismaMock.user.findMany.mockResolvedValue([
+        { id: 'assistant-1', name: 'Paulo Santos' },
+        { id: 'assistant-2', name: 'Lucas Lima' },
+      ] as never);
+
+      const result = await service.findOwn(buildUser());
+
+      expect(result.assistants.map((assistant) => assistant.name)).toEqual(['Paulo Santos', 'Lucas Lima']);
+    });
+
+    it('deve devolver lista vazia quando não há assistente ativo', async () => {
+      const result = await service.findOwn(buildUser());
+
+      expect(result.assistants).toEqual([]);
+    });
+
+    it('deve devolver zero quando não há congregação ativa', async () => {
+      prismaMock.congregation.count.mockResolvedValue(0);
+
+      const result = await service.findOwn(buildUser());
+
+      expect(result.congregationCount).toBe(0);
+    });
+
+    it('não deve expor campos além de id e name nos assistentes', async () => {
+      prismaMock.user.findMany.mockResolvedValue([
+        { id: 'assistant-1', name: 'Paulo Santos', email: 'paulo@example.com', passwordHash: 'hash' },
+      ] as never);
+
+      const result = await service.findOwn(buildUser());
+
+      expect(result.assistants).toEqual([{ id: 'assistant-1', name: 'Paulo Santos' }]);
+    });
+
+    it.each(['CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'] as const)(
+      'não deve entregar os assistentes ao papel %s, nem consultá-los',
+      async (role) => {
+        prismaMock.user.findMany.mockResolvedValue([{ id: 'assistant-1', name: 'Paulo Santos' }] as never);
+
+        const result = await service.findOwn(buildUser({ role, congregationId: 'cong-1' }));
+
+        expect(result.assistants).toEqual([]);
+        expect(result.congregationCount).toBe(12);
+        expect(prismaMock.user.findMany).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      'CIRCUIT_COORDINATOR',
+      'CIRCUIT_ASSISTANT',
+      'CONGREGATION_COORDINATOR',
+      'CONGREGATION_ASSISTANT',
+    ] as const)('deve responder ao papel %s, sempre pelo circuito do próprio usuário', async (role) => {
+      const result = await service.findOwn(
+        buildUser({ role, congregationId: role.startsWith('CONGREGATION') ? 'cong-1' : null }),
+      );
+
+      expect(result.congregationCount).toBe(12);
+      expect(prismaMock.congregation.count).toHaveBeenCalledWith({ where: { circuitId: CIRCUIT_ID, isActive: true } });
     });
 
     it('deve lançar NotFoundException quando o circuito não existe', async () => {
@@ -222,6 +309,42 @@ describe('CircuitsService', () => {
       prismaMock.circuit.findUnique.mockResolvedValue(null);
 
       await expect(service.remove('id-inexistente', buildUser())).rejects.toThrow(NotFoundException);
+    });
+  });
+  describe('getSummary', () => {
+    it('conta ativos e somente convites não usados, revogados, recusados ou expirados', async () => {
+      const now = new Date('2026-11-27T12:00:00Z');
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.congregation.count.mockResolvedValue(20);
+      prismaMock.user.count.mockResolvedValue(18);
+      prismaMock.invitation.count.mockResolvedValue(2);
+      expect(await service.getSummary(CIRCUIT_ID, buildUser(), now)).toEqual({
+        activeCongregationCount: 20,
+        activeCoordinatorCount: 18,
+        pendingInvitationCount: 2,
+      });
+      expect(prismaMock.congregation.count).toHaveBeenCalledWith({ where: { circuitId: CIRCUIT_ID, isActive: true } });
+      expect(prismaMock.user.count).toHaveBeenCalledWith({
+        where: { circuitId: CIRCUIT_ID, role: 'CONGREGATION_COORDINATOR', isActive: true },
+      });
+      expect(prismaMock.invitation.count).toHaveBeenCalledWith({
+        where: { circuitId: CIRCUIT_ID, usedAt: null, revokedAt: null, declinedAt: null, expiresAt: { gt: now } },
+      });
+    });
+    it.each(['CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'] as const)('nega o resumo para %s', async (role) => {
+      await expect(service.getSummary(CIRCUIT_ID, buildUser({ role }))).rejects.toThrow(ForbiddenException);
+      expect(prismaMock.congregation.count).not.toHaveBeenCalled();
+    });
+    it('nega outro circuito antes de consultar contagens', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      await expect(service.getSummary(CIRCUIT_ID, buildUser({ circuitId: 'other' }))).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(prismaMock.congregation.count).not.toHaveBeenCalled();
+    });
+    it('retorna 404 para circuito inexistente', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(null);
+      await expect(service.getSummary(CIRCUIT_ID, buildUser())).rejects.toThrow(NotFoundException);
     });
   });
 });

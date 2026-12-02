@@ -1,9 +1,16 @@
-import { ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  HttpStatus,
+  RequestMethod,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import type { FastifyReply } from 'fastify';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { EventsController } from './events.controller';
 import { EventsService } from './events.service';
-import type { EventResponse } from './interfaces/event-response.interface';
+import type { EventResponse, EventWithDaysResponse } from './interfaces/event-response.interface';
 
 // ── Helpers ──────────────────────────────────────────────────────
 const circuitId = 'a1b2c3d4-0000-0000-0000-000000000001';
@@ -20,6 +27,10 @@ function buildEvent(overrides: Partial<EventResponse> = {}): EventResponse {
     status: overrides.status ?? 'DRAFT',
     registrationDeadline: new Date('2026-06-01T00:00:00Z'),
     paymentDeadline: new Date('2026-06-15T00:00:00Z'),
+    publishedAt: overrides.publishedAt ?? null,
+    registrationClosedAt: overrides.registrationClosedAt ?? null,
+    cancelledAt: null,
+    cancelledBy: null,
     venue: overrides.venue ?? 'Salão Central',
     address: overrides.address ?? 'Rua das Flores, 100',
     city: overrides.city ?? 'São Paulo',
@@ -30,6 +41,10 @@ function buildEvent(overrides: Partial<EventResponse> = {}): EventResponse {
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
   };
+}
+
+function buildEventWithDays(overrides: Partial<EventResponse> = {}): EventWithDaysResponse {
+  return { ...buildEvent(overrides), days: [] };
 }
 
 function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
@@ -50,7 +65,9 @@ describe('EventsController', () => {
   beforeEach(async () => {
     serviceMock = {
       create: jest.fn(),
+      duplicate: jest.fn(),
       findByCircuit: jest.fn(),
+      findCurrent: jest.fn(),
       findOne: jest.fn(),
       update: jest.fn(),
       transitionStatus: jest.fn(),
@@ -84,7 +101,7 @@ describe('EventsController', () => {
     };
 
     it('deve delegar a criação ao service e retornar o resultado', async () => {
-      const expected = buildEvent();
+      const expected = buildEventWithDays();
       serviceMock.create.mockResolvedValue(expected);
 
       const result = await controller.create(circuitId, buildUser(), dto);
@@ -112,7 +129,7 @@ describe('EventsController', () => {
   describe('findByCircuit', () => {
     it('deve delegar a listagem ao service com paginação padrão', async () => {
       const expected = {
-        data: [buildEvent()],
+        data: [buildEventWithDays()],
         meta: { total: 1, page: 1, limit: 20, totalPages: 1 },
       };
       serviceMock.findByCircuit.mockResolvedValue(expected);
@@ -137,10 +154,46 @@ describe('EventsController', () => {
     });
   });
 
+  // ── findCurrent ───────────────────────────────────────────────
+  describe('findCurrent', () => {
+    function buildReply(): FastifyReply {
+      return { status: jest.fn() } as unknown as FastifyReply;
+    }
+
+    it('deve devolver o evento atual com o status padrão', async () => {
+      const expected = buildEventWithDays({ status: 'OPEN' });
+      const reply = buildReply();
+      serviceMock.findCurrent.mockResolvedValue(expected);
+
+      const result = await controller.findCurrent(circuitId, buildUser(), reply);
+
+      expect(result).toEqual(expected);
+      expect(reply.status).not.toHaveBeenCalled();
+    });
+
+    it('deve responder 204 sem corpo quando o circuito não tem evento atual', async () => {
+      const reply = buildReply();
+      serviceMock.findCurrent.mockResolvedValue(null);
+
+      const result = await controller.findCurrent(circuitId, buildUser(), reply);
+
+      expect(result).toBeUndefined();
+      expect(reply.status).toHaveBeenCalledWith(204);
+    });
+
+    it('deve repassar o usuário completo ao service', async () => {
+      serviceMock.findCurrent.mockResolvedValue(null);
+
+      await controller.findCurrent(circuitId, buildUser(), buildReply());
+
+      expect(serviceMock.findCurrent).toHaveBeenCalledWith(circuitId, buildUser());
+    });
+  });
+
   // ── findOne ───────────────────────────────────────────────────
   describe('findOne', () => {
     it('deve delegar a busca ao service e retornar o resultado', async () => {
-      const expected = buildEvent();
+      const expected = buildEventWithDays();
       serviceMock.findOne.mockResolvedValue(expected);
 
       const result = await controller.findOne(eventId, buildUser());
@@ -253,6 +306,31 @@ describe('EventsController', () => {
       );
 
       await expect(controller.remove(eventId, buildUser())).rejects.toThrow(UnprocessableEntityException);
+    });
+  });
+  describe('duplicate', () => {
+    it('delega origem e usuário completo e retorna o novo evento com dias', async () => {
+      const user = buildUser();
+      const duplicated = buildEventWithDays({ id: 'evento-novo' });
+      serviceMock.duplicate.mockResolvedValue(duplicated);
+
+      expect(await controller.duplicate(eventId, user)).toEqual(duplicated);
+      expect(serviceMock.duplicate).toHaveBeenCalledWith(eventId, user);
+    });
+
+    it('declara o POST com status 201 restrito aos papéis do circuito', () => {
+      const handler = EventsController.prototype.duplicate;
+
+      expect(Reflect.getMetadata('path', handler)).toBe('events/:id/duplicates');
+      expect(Reflect.getMetadata('method', handler)).toBe(RequestMethod.POST);
+      expect(Reflect.getMetadata('__httpCode__', handler)).toBe(HttpStatus.CREATED);
+      expect(Reflect.getMetadata('roles', handler)).toEqual(['CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT']);
+    });
+
+    it('propaga o 404 sem revelar se a origem pertence a outro circuito', async () => {
+      serviceMock.duplicate.mockRejectedValue(new NotFoundException('Evento não encontrado'));
+
+      await expect(controller.duplicate(eventId, buildUser())).rejects.toThrow('Evento não encontrado');
     });
   });
 });

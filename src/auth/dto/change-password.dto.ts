@@ -1,4 +1,4 @@
-import { IsString, Length, Matches } from 'class-validator';
+import { IsBoolean, IsOptional, IsString, Length, Matches } from 'class-validator';
 import {
   PASSWORD_COMPLEXITY_MESSAGE,
   PASSWORD_COMPLEXITY_REGEX,
@@ -16,4 +16,12 @@ export class ChangePasswordDto {
   @Length(PASSWORD_MIN_LENGTH, PASSWORD_MAX_LENGTH, { message: PASSWORD_LENGTH_MESSAGE })
   @Matches(PASSWORD_COMPLEXITY_REGEX, { message: PASSWORD_COMPLEXITY_MESSAGE })
   newPassword!: string;
+
+  /**
+   * Encerra as sessões dos outros dispositivos. Omitido, vale `true`: é o
+   * comportamento da troca obrigatória do primeiro acesso, que não envia o campo.
+   */
+  @IsOptional()
+  @IsBoolean()
+  revokeOtherSessions?: boolean;
 }
