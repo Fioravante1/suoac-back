@@ -1,12 +1,24 @@
-import { Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
+import { Prisma } from '../generated/prisma/client';
+import { EventDayStatus, EventStatus, EventType } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
+import { MAX_EVENT_DAYS, type CreateEventDayDto } from './dto/create-event-day.dto';
 import type { UpdateEventDayDto } from './dto/update-event-day.dto';
+import { buildEventDayLabel } from './event-day-label.util';
 import type { EventDayResponse } from './interfaces/event-day-response.interface';
 
 const EDITABLE_EVENT_STATUSES = ['DRAFT', 'OPEN'];
+
+/** Dia cujo número e rótulo mudaram na renumeração, para o audit log. */
+interface RenumberedDay {
+  id: string;
+  from: { dayNumber: number; label: string };
+  to: { dayNumber: number; label: string };
+}
 
 @Injectable()
 export class EventDaysService {
@@ -54,6 +66,107 @@ export class EventDaysService {
     }
 
     return this.toResponse(day);
+  }
+
+  /**
+   * Acrescenta um dia ao evento em `DRAFT` ou `OPEN`. A numeração (`dayNumber` e o rótulo) segue a
+   * ordem das datas: um dia anterior aos que já existem renumera os seguintes.
+   *
+   * As regras que dependem do estado do evento são conferidas de novo dentro da transação, com a
+   * linha do evento travada: outra requisição pode ter cancelado o evento ou ocupado a data entre
+   * a primeira leitura e a escrita.
+   */
+  async create(eventId: string, dto: CreateEventDayDto, user: JwtPayload): Promise<EventDayResponse> {
+    const event = await this.prisma.client.event.findUnique({
+      where: { id: eventId },
+      select: { id: true, circuitId: true },
+    });
+
+    if (!event) {
+      this.logger.warn(`Evento não encontrado ao acrescentar dia — eventId=${eventId}`);
+      throw new NotFoundException('Evento não encontrado');
+    }
+
+    checkCircuitOwnership(user, event.circuitId);
+
+    const date = new Date(`${dto.date}T00:00:00Z`);
+
+    const { created, renumbered } = await this.prisma.client
+      .$transaction(async (tx) => {
+        await this.lockEvent(tx, eventId);
+
+        const locked = await tx.event.findUnique({ where: { id: eventId }, select: { status: true, type: true } });
+
+        if (!locked) {
+          throw new NotFoundException('Evento não encontrado');
+        }
+
+        if (!EDITABLE_EVENT_STATUSES.includes(locked.status)) {
+          throw new UnprocessableEntityException(
+            fieldErrorBody(422, `Não é possível adicionar dias a um evento com status ${locked.status}`, {
+              code: EVENT_ERROR_CODES.STATUS_INVALID,
+            }),
+          );
+        }
+
+        const existingDays = await tx.eventDay.findMany({ where: { eventId }, select: { date: true, status: true } });
+
+        if (existingDays.some((day) => day.date.getTime() === date.getTime())) {
+          this.logger.warn(`Dia já existe na data — eventId=${eventId}, date=${dto.date}`);
+          throw this.dateConflict();
+        }
+
+        if (existingDays.length >= MAX_EVENT_DAYS) {
+          throw new UnprocessableEntityException(
+            fieldErrorBody(422, `Um evento tem no máximo ${MAX_EVENT_DAYS} dias`, { field: 'days' }),
+          );
+        }
+
+        const hasActiveDay = existingDays.some((day) => day.status === EventDayStatus.ACTIVE);
+
+        if (locked.type === EventType.ASSEMBLY && hasActiveDay) {
+          throw new UnprocessableEntityException(
+            fieldErrorBody(422, 'Uma assembleia tem exatamente 1 dia', { field: 'days' }),
+          );
+        }
+
+        const day = await tx.eventDay.create({
+          data: {
+            // Provisório: `renumberDays` põe o número final, pela ordem das datas. É 0 porque
+            // nunca é número final (começam em 1) nem temporário da renumeração (negativos).
+            dayNumber: 0,
+            date,
+            label: buildEventDayLabel(1, date),
+            departureTime: dto.departureTime,
+            returnTime: dto.returnTime,
+            eventId,
+          },
+        });
+
+        const changes = await this.renumberDays(tx, eventId);
+
+        return { created: await tx.eventDay.findUniqueOrThrow({ where: { id: day.id } }), renumbered: changes };
+      })
+      .catch((err: unknown) => {
+        // Duas requisições na mesma data só chegam ao unique do banco se o lock falhar; o campo
+        // que o front usa para pintar o erro não pode depender disso.
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          throw this.dateConflict();
+        }
+
+        throw err;
+      });
+
+    this.logger.log(`Dia do evento criado — id=${created.id}, eventId=${eventId}`);
+
+    void this.auditLogService
+      .log('CREATE', 'EventDay', created.id, user.sub, {
+        oldValues: null,
+        newValues: { ...created, renumberedDays: renumbered } as unknown as Record<string, unknown>,
+      })
+      .catch((err: unknown) => this.logger.error({ err, entityId: created.id }, 'Falha ao gravar audit log'));
+
+    return this.toResponse(created);
   }
 
   async update(id: string, dto: UpdateEventDayDto, user: JwtPayload): Promise<EventDayResponse> {
@@ -170,6 +283,104 @@ export class EventDaysService {
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
 
     return this.toResponse(updated);
+  }
+
+  /** Remove um dia, só em evento `DRAFT` e nunca o último do evento. */
+  async remove(id: string, user: JwtPayload): Promise<void> {
+    const day = await this.prisma.client.eventDay.findUnique({
+      where: { id },
+      include: { event: true },
+    });
+
+    if (!day) {
+      this.logger.warn(`Dia do evento não encontrado — id=${id}`);
+      throw new NotFoundException('Dia do evento não encontrado');
+    }
+
+    checkCircuitOwnership(user, day.event.circuitId);
+
+    // Status e contagem são lidos de novo com o evento travado: dois DELETE em paralelo, ou um
+    // cancelamento no meio, não podem deixar o evento sem dia nem apagar dia de evento já aberto.
+    const renumbered = await this.prisma.client.$transaction(async (tx) => {
+      await this.lockEvent(tx, day.eventId);
+
+      const locked = await tx.event.findUnique({ where: { id: day.eventId }, select: { status: true } });
+      const current = await tx.eventDay.findUnique({ where: { id }, select: { id: true } });
+
+      if (!locked || !current) {
+        throw new NotFoundException('Dia do evento não encontrado');
+      }
+
+      if (locked.status !== EventStatus.DRAFT) {
+        throw new UnprocessableEntityException(
+          fieldErrorBody(422, `Só é possível remover dias de um evento em rascunho. Status atual: ${locked.status}`, {
+            code: EVENT_ERROR_CODES.STATUS_INVALID,
+          }),
+        );
+      }
+
+      const daysCount = await tx.eventDay.count({ where: { eventId: day.eventId } });
+
+      if (daysCount <= 1) {
+        throw new UnprocessableEntityException(
+          fieldErrorBody(422, 'Não é possível remover o último dia do evento', { field: 'days' }),
+        );
+      }
+
+      await tx.eventDay.delete({ where: { id } });
+
+      return this.renumberDays(tx, day.eventId);
+    });
+
+    this.logger.warn(`Dia do evento removido (hard-delete) — id=${id}, eventId=${day.eventId}`);
+
+    void this.auditLogService
+      .log('DELETE', 'EventDay', id, user.sub, {
+        oldValues: day as unknown as Record<string, unknown>,
+        newValues: { renumberedDays: renumbered },
+      })
+      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
+  }
+
+  /** Trava a linha do evento até o fim da transação: as operações sobre os dias dele passam a ser uma por vez. */
+  private async lockEvent(tx: Prisma.TransactionClient, eventId: string): Promise<void> {
+    await tx.$queryRaw`SELECT id FROM events WHERE id = ${eventId}::uuid FOR UPDATE`;
+  }
+
+  private dateConflict(): ConflictException {
+    return new ConflictException({
+      statusCode: 409,
+      message: 'O evento já tem um dia nessa data',
+      error: 'Conflict',
+      field: 'date',
+    });
+  }
+
+  /**
+   * Põe `dayNumber` e o rótulo na ordem das datas (1, 2, 3...), mexendo só nos dias que mudam, e
+   * devolve o que mudou (para a auditoria). `(eventId, dayNumber)` é único: os dias que mudam
+   * passam antes por um número negativo, para que dois deles nunca disputem o mesmo número no
+   * meio da renumeração.
+   */
+  private async renumberDays(tx: Prisma.TransactionClient, eventId: string): Promise<RenumberedDay[]> {
+    const days = await tx.eventDay.findMany({ where: { eventId }, orderBy: { date: 'asc' } });
+    const changes = days
+      .map((day, index) => ({ day, dayNumber: index + 1, label: buildEventDayLabel(index + 1, day.date) }))
+      .filter(({ day, dayNumber, label }) => day.dayNumber !== dayNumber || day.label !== label);
+
+    for (const { day, dayNumber } of changes) {
+      await tx.eventDay.update({ where: { id: day.id }, data: { dayNumber: -dayNumber } });
+    }
+
+    for (const { day, dayNumber, label } of changes) {
+      await tx.eventDay.update({ where: { id: day.id }, data: { dayNumber, label } });
+    }
+
+    return changes.map(({ day, dayNumber, label }) => ({
+      id: day.id,
+      from: { dayNumber: day.dayNumber, label: day.label },
+      to: { dayNumber, label },
+    }));
   }
 
   private toResponse(day: {

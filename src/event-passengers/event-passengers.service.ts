@@ -388,8 +388,9 @@ export class EventPassengersService {
     const data: PassengerListPdfData = {
       eventTitle: composeEventTitle(event.type, event.title),
       eventVenue: event.venue,
-      eventCity: event.city,
-      eventState: event.state,
+      // O evento do formulário novo não tem cidade nem estado: vale os do circuito.
+      eventCity: event.city ?? event.circuit.city,
+      eventState: event.state ?? event.circuit.state,
       circuitName: event.circuit.name,
       generatedAt: new Date(),
       generatedByName,

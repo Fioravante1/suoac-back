@@ -29,9 +29,10 @@ export interface EventResponse {
   cancelledAt: Date | null;
   cancelledBy: EventCancelledByResponse | null;
   venue: string;
-  address: string;
-  city: string;
-  state: string;
+  /** `null` nos eventos criados pelo formulário novo, que informa só o local (`venue`). */
+  address: string | null;
+  city: string | null;
+  state: string | null;
   observations: string | null;
   circuitId: string;
   createdById: string;

@@ -281,6 +281,24 @@ describe('FinancialReportsService', () => {
       expect(data?.eventDates).toBe('13/06/2026 a 15/06/2026');
     });
 
+    it('deve usar a cidade e o estado do circuito quando o evento não os tem', async () => {
+      setupGenerate();
+      prismaMock.event.findUnique.mockResolvedValue(
+        buildEvent({
+          city: null,
+          state: null,
+          circuit: { city: 'Campinas', state: 'SP' },
+          eventDays: [{ date: new Date('2026-06-13T00:00:00Z') }],
+        }) as never,
+      );
+
+      await service.generateReport(CIRCUIT_ID, EVENT_ID, buildCircuitUser(), 's26');
+
+      expect(pdfServiceMock.generateS26Report).toHaveBeenCalledWith(
+        expect.objectContaining({ city: 'Campinas', state: 'SP' }),
+      );
+    });
+
     it('deve propagar a autorização (DRAFT → 422) antes de gerar o PDF', async () => {
       prismaMock.event.findUnique.mockResolvedValue(buildEvent({ status: 'DRAFT' }) as never);
       await expect(service.generateReport(CIRCUIT_ID, EVENT_ID, buildCircuitUser(), 's26')).rejects.toThrow(

@@ -53,6 +53,72 @@ describe('CreateEventDto', () => {
     });
   });
 
+  describe('days', () => {
+    const day = { date: '2026-10-23', departureTime: '06:30', returnTime: '18:30' };
+
+    function buildDaysRaw(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+      const { date: _date, endDate: _endDate, departureTime: _dep, returnTime: _ret, ...base } = buildRaw();
+
+      return { ...base, days: [day], ...overrides };
+    }
+
+    it('deve aceitar days sem date, endDate nem horários do formato legado', async () => {
+      expect(await messagesByField(plainToInstance(CreateEventDto, buildDaysRaw()))).toEqual({});
+    });
+
+    it('deve ignorar a validação de date, endDate e horários legados quando days vem', async () => {
+      const raw = buildDaysRaw({ date: '23/10/2026', endDate: 'lixo', departureTime: 'cedo', returnTime: '' });
+
+      expect(await messagesByField(plainToInstance(CreateEventDto, raw))).toEqual({});
+    });
+
+    it('deve aceitar o evento sem address, city e state', async () => {
+      const { address: _a, city: _c, state: _s, ...raw } = buildDaysRaw();
+
+      expect(await messagesByField(plainToInstance(CreateEventDto, raw))).toEqual({});
+    });
+
+    it('deve exigir date e horários quando days não vem', async () => {
+      const { date: _d, departureTime: _dep, returnTime: _ret, ...raw } = buildRaw();
+      const messages = await messagesByField(plainToInstance(CreateEventDto, raw));
+
+      expect(Object.keys(messages).sort()).toEqual(['date', 'departureTime', 'returnTime']);
+    });
+
+    it('deve recusar days vazio', async () => {
+      const messages = await messagesByField(plainToInstance(CreateEventDto, buildDaysRaw({ days: [] })));
+
+      expect(messages['days']).toBeDefined();
+    });
+
+    it('deve recusar mais de 14 dias', async () => {
+      const days = Array.from({ length: 15 }, () => day);
+      const messages = await messagesByField(plainToInstance(CreateEventDto, buildDaysRaw({ days })));
+
+      expect(messages['days']).toBeDefined();
+    });
+
+    it('deve aceitar 14 dias', async () => {
+      const days = Array.from({ length: 14 }, () => day);
+
+      expect(await messagesByField(plainToInstance(CreateEventDto, buildDaysRaw({ days })))).toEqual({});
+    });
+
+    it.each(INVALID_DATES)('deve recusar um dia com a data %s', async (_case, value) => {
+      const raw = buildDaysRaw({ days: [{ ...day, date: value }] });
+      const [error] = await validate(plainToInstance(CreateEventDto, raw));
+
+      expect(error?.property).toBe('days');
+    });
+
+    it('deve recusar um dia com horário fora do formato HH:mm', async () => {
+      const raw = buildDaysRaw({ days: [{ ...day, departureTime: '6h30' }] });
+      const [error] = await validate(plainToInstance(CreateEventDto, raw));
+
+      expect(error?.property).toBe('days');
+    });
+  });
+
   it('não deve exigir endDate na assembleia', async () => {
     const raw = buildRaw({ type: EventType.ASSEMBLY, endDate: undefined });
 

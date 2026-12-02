@@ -1546,6 +1546,22 @@ describe('EventPassengersService', () => {
       expect(encryptionMock.decrypt).toHaveBeenCalledTimes(2);
     });
 
+    it('deve usar a cidade e o estado do circuito quando o evento não os tem', async () => {
+      setupHappyPath();
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildEventWithCircuit(),
+        city: null,
+        state: null,
+        circuit: { name: 'SP019', city: 'Campinas', state: 'SP' },
+      } as never);
+
+      await service.exportPdf(CIRCUIT_ID, EVENT_ID, circuitUser(), BOARDING);
+
+      expect(pdfServiceMock.generatePassengerList).toHaveBeenCalledWith(
+        expect.objectContaining({ eventCity: 'Campinas', eventState: 'SP' }),
+      );
+    });
+
     it('deve chamar generatePassengerList com generatedByName e variant corretos', async () => {
       setupHappyPath();
 

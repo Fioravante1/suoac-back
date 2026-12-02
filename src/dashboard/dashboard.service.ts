@@ -246,9 +246,9 @@ export class DashboardService {
       registrationDeadline: Date;
       paymentDeadline: Date;
       venue: string;
-      address: string;
-      city: string;
-      state: string;
+      address: string | null;
+      city: string | null;
+      state: string | null;
       circuitId: string;
       eventDays: Array<{ id: string; date: Date; label: string; dayNumber: number; status: string }>;
     },
@@ -325,9 +325,9 @@ export class DashboardService {
       registrationDeadline: Date;
       paymentDeadline: Date;
       venue: string;
-      address: string;
-      city: string;
-      state: string;
+      address: string | null;
+      city: string | null;
+      state: string | null;
       circuitId: string;
       eventDays: Array<{ id: string; date: Date; label: string; dayNumber: number; status: string }>;
     },
@@ -436,9 +436,9 @@ export class DashboardService {
     registrationDeadline: Date;
     paymentDeadline: Date;
     venue: string;
-    address: string;
-    city: string;
-    state: string;
+    address: string | null;
+    city: string | null;
+    state: string | null;
     eventDays: Array<{ id: string; date: Date; label: string; dayNumber: number; status: string }>;
   }): DashboardResponse['event'] {
     return {
