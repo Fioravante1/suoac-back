@@ -106,60 +106,40 @@ npm run db:seed:prod        # Roda seed de produção
 ./scripts/db.sh reset dev         # Reset do banco local
 ```
 
-### Recálculo do índice do RG (SUC-94)
+### Índice do RG e recálculo (SUC-94)
 
-O índice `passengers.rg_hash` passa de SHA-256 puro para HMAC-SHA256 com a `RG_HASH_KEY`. É uma troca em
-duas fases (expansão e contração, como na troca da `ENCRYPTION_KEY`). Este deploy é a **expansão**:
-a gravação é sempre HMAC, e toda busca por RG (busca, duplicidade na criação, troca de RG, checagem entre
-congregações na inscrição) aceita os **dois** índices, para que registros antigos e novos convivam até o
-recálculo. O código de transição leva o comentário `Transição SUC-94 (sai na contração)`.
+O índice `passengers.rg_hash` é o HMAC-SHA256 do RG normalizado com a `RG_HASH_KEY`, e toda busca por RG
+(busca, duplicidade na criação, troca de RG, checagem entre congregações na inscrição) usa só esse índice.
+O índice antigo (SHA-256 puro) já foi recalculado e removido da busca.
 
-**O que sai na contração:** `EncryptionService.rgHashCandidates`, `computeLegacyRgHash` (`rg-hash.ts`), o
-`legacyHashValue` do seed, e as consultas por candidatos em `passengers.service.ts`,
-`event-passengers.service.ts` e `prisma/seeds/staging-passengers.ts`, que voltam a procurar só pelo HMAC.
-O script de recálculo e a lógica dele **ficam**: servem para uma futura troca de chave.
+O script `scripts/rehash-rg-hmac.ts` fica para quando for preciso recalcular o índice, por exemplo numa troca
+da `RG_HASH_KEY`. Ele decifra o RG de cada passageiro (`ENCRYPTION_KEY`) e grava o HMAC numa transação só, em
+lotes. Se algum RG não decifrar, desfaz tudo e informa o `id`; colisões de RG na mesma congregação e RGs
+alterados durante a execução também desfazem tudo. Exige exatamente um modo; sem flag ou com mais de uma,
+mostra o uso e sai com código 1. É idempotente. A partir da raiz do repositório:
 
-O script `scripts/rehash-rg-hmac.ts` decifra o RG de cada passageiro (`ENCRYPTION_KEY`) e grava o HMAC numa
-transação só, em lotes. Se algum RG não decifrar, desfaz tudo e informa o `id`; colisões de RG na mesma
-congregação e RGs alterados durante a execução também desfazem tudo. Exige exatamente um modo; sem flag ou com
-mais de uma, mostra o uso e sai com código 1. É idempotente.
+```bash
+# NODE_ENV escolhe o arquivo (.env.staging ou .env.production). O arquivo precisa ter DIRECT_URL (ou
+# DATABASE_URL), ENCRYPTION_KEY e RG_HASH_KEY.
+NODE_ENV=staging npx ts-node scripts/rehash-rg-hmac.ts --dry-run   # relata e confere, sem gravar
+NODE_ENV=staging npx ts-node scripts/rehash-rg-hmac.ts --apply     # grava, numa transação
+NODE_ENV=staging npx ts-node scripts/rehash-rg-hmac.ts --verify    # sai com código 1 se algum índice divergir
+```
 
-**Ordem por ambiente (staging primeiro, depois produção):**
+**Atenção:** a `RG_HASH_KEY` do arquivo `.env` local precisa ser **a mesma** do Coolify (copie do 1Password).
+Se for outra, `--apply` e `--verify` passam, mas a API não acha ninguém pelo RG. Depois do `--verify`, confira
+pela API buscando um RG conhecido.
 
-1. Gerar a `RG_HASH_KEY`, diferente da `ENCRYPTION_KEY`:
-   `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
-2. Guardá-la no Coolify do ambiente e no 1Password.
-3. Fazer o deploy desta versão (busca pelos dois índices).
-4. Rodar o script, a partir da raiz do repositório:
-
-   ```bash
-   # NODE_ENV escolhe o arquivo (.env.staging ou .env.production). O arquivo precisa ter DIRECT_URL (ou
-   # DATABASE_URL), ENCRYPTION_KEY e RG_HASH_KEY.
-   NODE_ENV=staging npx ts-node scripts/rehash-rg-hmac.ts --dry-run   # relata e confere, sem gravar
-   NODE_ENV=staging npx ts-node scripts/rehash-rg-hmac.ts --apply     # grava, numa transação
-   NODE_ENV=staging npx ts-node scripts/rehash-rg-hmac.ts --verify    # sai com código 1 se algum índice divergir
-   ```
-
-   **Atenção:** a `RG_HASH_KEY` do arquivo `.env` local precisa ser **a mesma** do Coolify (copie do
-   1Password). Se for outra, `--apply` e `--verify` passam, mas a API não acha ninguém pelo RG.
-5. Conferir pela API: buscar um RG conhecido e ver o passageiro voltar.
-6. Só depois, num PR de contração, tirar o SHA-256 da busca.
-
-**O seed de staging** (`prisma/seeds/staging-passengers.ts`) procura o passageiro pelos dois índices e regrava o
-`rgHash` como HMAC, então não duplica na transição e ainda migra o índice. Mesmo assim, rode-o só depois de a
-`RG_HASH_KEY` estar configurada no ambiente.
-
-**Se o script abortar com `RehashCollisionError`:** dois passageiros da mesma congregação têm o mesmo RG (por
-exemplo, um registro antigo e outro já com HMAC), e o recálculo os deixaria com o mesmo índice. Não há fusão
-automática. Para cada par listado (só ids, nunca o RG):
+**Se o script abortar com `RehashCollisionError`:** dois passageiros da mesma congregação têm o mesmo RG, e o
+recálculo os deixaria com o mesmo índice. Não há fusão automática. Para cada par listado (só ids, nunca o RG):
 
 1. conferir as inscrições e os pagamentos dos dois registros;
 2. juntar à mão, mantendo o registro **mais antigo** (`created_at`), e remover o outro;
 3. rodar o `--apply` de novo.
 
-**Trocar a `RG_HASH_KEY` depois disso** deixa invisíveis, até o recálculo, os registros gravados com o HMAC da
-chave antiga, e o risco de duplicado volta. Uma troca de chave exige uma transição como esta (aceitar as duas
-chaves na busca) ou parar as escritas de passageiro até o recálculo terminar.
+**Trocar a `RG_HASH_KEY`** deixa invisíveis, até o recálculo, os registros gravados com o HMAC da chave antiga,
+e o risco de duplicado volta. Uma troca de chave exige uma transição em que a busca aceite as duas chaves, ou
+parar as escritas de passageiro até o recálculo terminar.
 
 ### Docker Compose
 
@@ -244,7 +224,7 @@ build da imagem.
 - `DATABASE_URL`, `DIRECT_URL` — URLs do banco (Neon ou outro PostgreSQL)
 - `NODE_ENV` — `staging` ou `production`
 - `PORT` — porta da API: `8080`, a mesma que o app expõe no Coolify
-- `PASSWORD_PEPPER`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ENCRYPTION_KEY`, `RG_HASH_KEY` — secrets (gerar valores únicos por environment). `RG_HASH_KEY` (32 bytes, 64 hex) é a chave do HMAC-SHA256 do índice de busca do RG (`passengers.rg_hash`); precisa ser diferente da `ENCRYPTION_KEY`, e o boot falha se faltar ou se for igual a ela. Trocá-la deixa os registros com o HMAC da chave antiga invisíveis até o recálculo (`scripts/rehash-rg-hmac.ts`) e traz de volta o risco de duplicado; exige uma transição que aceite as duas chaves ou parar as escritas até o recálculo (ver a seção do recálculo abaixo)
+- `PASSWORD_PEPPER`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ENCRYPTION_KEY`, `RG_HASH_KEY` — secrets (gerar valores únicos por environment). `RG_HASH_KEY` (32 bytes, 64 hex) é a chave do HMAC-SHA256 do índice de busca do RG (`passengers.rg_hash`); precisa ser diferente da `ENCRYPTION_KEY`, e o boot falha se faltar ou se for igual a ela. Trocá-la deixa os registros com o HMAC da chave antiga invisíveis até o recálculo (`scripts/rehash-rg-hmac.ts`) e traz de volta o risco de duplicado; exige uma transição que aceite as duas chaves ou parar as escritas até o recálculo (ver a seção do índice do RG abaixo)
 - `LOG_LEVEL` — nível de log (recomendado: `info` para ambos)
 - `ALLOWED_ORIGINS` — origens CORS (comma-separated, ex: `https://suoac.example.com`)
 - `RATE_LIMIT_MAX` — requests por minuto por IP (default: `100`)
