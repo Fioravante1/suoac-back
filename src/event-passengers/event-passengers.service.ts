@@ -46,13 +46,6 @@ import type {
 } from './interfaces/event-passenger-response.interface';
 import type { PassengerListExportResult } from './interfaces/passenger-list-export-result.interface';
 
-interface ResolvedPassenger {
-  passengerId: string;
-  congregationId: string;
-  /** Índices de RG aceitos na comparação: o HMAC e o SHA-256 antigo (transição SUC-94, sai na contração). */
-  rgHashes: string[];
-}
-
 /** Shape mínimo de inscrição carregada para montar os blocos do PDF de inscritos. */
 interface PdfEnrollment {
   observations: string | null;
@@ -105,7 +98,7 @@ export class EventPassengersService {
     this.ensureEventOpen(event.status);
     this.checkDeadlinePermission(event.registrationDeadline, user.role);
 
-    let resolved: ResolvedPassenger;
+    let resolved: { passengerId: string; congregationId: string; rgHash: string };
 
     if (dto.passengerId) {
       resolved = await this.resolveExistingPassenger(dto.passengerId, user);
@@ -131,11 +124,10 @@ export class EventPassengersService {
       throw new ConflictException('Passageiro já inscrito neste evento');
     }
 
-    // Transição SUC-94 (sai na contração): compara pelos dois índices (HMAC e SHA-256).
     const crossCongregation = await this.prisma.client.eventPassenger.findFirst({
       where: {
         eventId,
-        passenger: { rgHash: { in: resolved.rgHashes } },
+        passenger: { rgHash: resolved.rgHash },
         NOT: { passengerId: resolved.passengerId },
       },
     });
@@ -828,7 +820,10 @@ export class EventPassengersService {
    * foi conferido. Os papéis do circuito passam pela checagem de congregação, e sem esta
    * o `passengerId` de outro circuito seria inscrito.
    */
-  private async resolveExistingPassenger(passengerId: string, user: JwtPayload): Promise<ResolvedPassenger> {
+  private async resolveExistingPassenger(
+    passengerId: string,
+    user: JwtPayload,
+  ): Promise<{ passengerId: string; congregationId: string; rgHash: string }> {
     const passenger = await this.prisma.client.passenger.findUnique({
       where: { id: passengerId },
       include: { congregation: { select: { circuitId: true } } },
@@ -841,11 +836,7 @@ export class EventPassengersService {
 
     checkCircuitOwnership(user, passenger.congregation.circuitId);
 
-    // Transição SUC-94 (sai na contração): o passageiro pode ter o índice antigo (SHA-256) e o de outra congregação, o HMAC;
-    // a checagem entre congregações compara pelo RG, então considera os dois formatos.
-    const rgHashes = this.encryption.rgHashCandidates(this.encryption.decrypt(passenger.rgEncrypted));
-
-    return { passengerId: passenger.id, congregationId: passenger.congregationId, rgHashes };
+    return { passengerId: passenger.id, congregationId: passenger.congregationId, rgHash: passenger.rgHash };
   }
 
   /**
@@ -879,11 +870,7 @@ export class EventPassengersService {
     user: JwtPayload,
     congregationId: string,
     dto: CreateEventPassengerDto,
-  ): Promise<ResolvedPassenger> {
-    const normalizedRg = dto.rg!.replace(/[.-]/g, '').toUpperCase();
-    // Transição SUC-94 (sai na contração): candidatos HMAC e SHA-256.
-    const rgHashes = this.encryption.rgHashCandidates(normalizedRg);
-
+  ): Promise<{ passengerId: string; congregationId: string; rgHash: string }> {
     try {
       const created = await this.passengersService.create(
         congregationId,
@@ -895,23 +882,28 @@ export class EventPassengersService {
         user,
       );
 
-      return { passengerId: created.id, congregationId, rgHashes };
+      const passenger = await this.prisma.client.passenger.findUnique({
+        where: { id: created.id },
+      });
+
+      return { passengerId: created.id, congregationId, rgHash: passenger!.rgHash };
     } catch (error) {
       if (!(error instanceof ConflictException)) {
         throw error;
       }
 
-      // Transição SUC-94 (sai na contração): o passageiro pode ainda ter o índice antigo (SHA-256).
-      const existing = await this.prisma.client.passenger.findFirst({
-        where: { congregationId, rgHash: { in: rgHashes } },
-        orderBy: { createdAt: 'asc' },
+      const normalizedRg = dto.rg!.replace(/[.-]/g, '').toUpperCase();
+      const rgHash = this.encryption.hash(normalizedRg);
+
+      const existing = await this.prisma.client.passenger.findUnique({
+        where: { congregationId_rgHash: { congregationId, rgHash } },
       });
 
       if (!existing) {
         throw error;
       }
 
-      return { passengerId: existing.id, congregationId: existing.congregationId, rgHashes };
+      return { passengerId: existing.id, congregationId: existing.congregationId, rgHash: existing.rgHash };
     }
   }
 

@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createCipheriv, createDecipheriv, randomBytes } from 'crypto';
 import { ENCRYPTION_CONFIG, HEX_KEY_PATTERN } from './encryption.constants';
-import { computeLegacyRgHash, computeRgHash } from './rg-hash';
+import { computeRgHash } from './rg-hash';
 
 @Injectable()
 export class EncryptionService {
@@ -69,14 +69,5 @@ export class EncryptionService {
   /** Índice gravado em `passengers.rg_hash`: sempre o HMAC. */
   hash(plaintext: string): string {
     return computeRgHash(this.hashKey, plaintext);
-  }
-
-  /**
-   * Índices aceitos na busca por RG: o HMAC e o SHA-256 antigo, porque entre o deploy e o recálculo
-   * (`scripts/rehash-rg-hmac.ts`) há registros nos dois formatos. Só para consulta, nunca para gravar.
-   * Transição SUC-94 (sai na contração).
-   */
-  rgHashCandidates(normalizedRg: string): string[] {
-    return [this.hash(normalizedRg), computeLegacyRgHash(normalizedRg)];
   }
 }

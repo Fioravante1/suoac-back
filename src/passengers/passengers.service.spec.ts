@@ -95,10 +95,6 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
 }
 
 // ── Test Suite ───────────────────────────────────────────────────
-// Transição SUC-94: índice novo (HMAC) e antigo (SHA-256) aceitos na busca.
-const LEGACY_RG_HASH = 'c'.repeat(64);
-const RG_HASH_CANDIDATES = [RG_HASH, LEGACY_RG_HASH];
-
 describe('PassengersService', () => {
   let service: PassengersService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
@@ -110,7 +106,6 @@ describe('PassengersService', () => {
       encrypt: jest.fn().mockReturnValue(ENCRYPTED_RG),
       decrypt: jest.fn().mockReturnValue(DECRYPTED_RG),
       hash: jest.fn().mockReturnValue(RG_HASH),
-      rgHashCandidates: jest.fn().mockReturnValue(RG_HASH_CANDIDATES),
     } as unknown as jest.Mocked<EncryptionService>;
 
     const module = await Test.createTestingModule({
@@ -133,7 +128,7 @@ describe('PassengersService', () => {
       const prismaRow = buildPrismaPassenger();
 
       prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
-      prismaMock.passenger.findFirst.mockResolvedValue(null);
+      prismaMock.passenger.findUnique.mockResolvedValue(null);
       prismaMock.passenger.create.mockResolvedValue(prismaRow);
 
       const result = await service.create(CONGREGATION_ID, dto, buildUser());
@@ -147,7 +142,7 @@ describe('PassengersService', () => {
 
     it('deve normalizar o RG antes de criptografar (remover . e -)', async () => {
       prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
-      prismaMock.passenger.findFirst.mockResolvedValue(null);
+      prismaMock.passenger.findUnique.mockResolvedValue(null);
       prismaMock.passenger.create.mockResolvedValue(buildPrismaPassenger());
 
       await service.create(CONGREGATION_ID, { ...dto, rg: '12.345.678-x' }, buildUser());
@@ -173,26 +168,14 @@ describe('PassengersService', () => {
 
     it('deve lançar ConflictException quando o RG já existe na congregação', async () => {
       prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
-      prismaMock.passenger.findFirst.mockResolvedValue(buildPrismaPassenger());
+      prismaMock.passenger.findUnique.mockResolvedValue(buildPrismaPassenger());
 
       await expect(service.create(CONGREGATION_ID, dto, buildUser())).rejects.toThrow(ConflictException);
     });
 
-    it('deve dar conflito, sem criar duplicado, quando o RG existe só com o índice antigo (SHA-256)', async () => {
-      const legacy = buildPrismaPassenger({ rgHash: LEGACY_RG_HASH });
-
+    it('deve salvar rgEncrypted e rgHash no banco', async () => {
       prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
-      // O banco só responde se a consulta incluir o índice antigo entre os aceitos.
-      prismaMock.passenger.findFirst.mockImplementation(((args: { where: { rgHash: { in: string[] } } }) =>
-        Promise.resolve(args.where.rgHash.in.includes(legacy.rgHash) ? legacy : null)) as never);
-
-      await expect(service.create(CONGREGATION_ID, dto, buildUser())).rejects.toThrow(ConflictException);
-      expect(prismaMock.passenger.create).not.toHaveBeenCalled();
-    });
-
-    it('deve salvar rgEncrypted e rgHash (HMAC) no banco', async () => {
-      prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
-      prismaMock.passenger.findFirst.mockResolvedValue(null);
+      prismaMock.passenger.findUnique.mockResolvedValue(null);
       prismaMock.passenger.create.mockResolvedValue(buildPrismaPassenger());
 
       await service.create(CONGREGATION_ID, dto, buildUser());
@@ -278,33 +261,20 @@ describe('PassengersService', () => {
 
     it('deve buscar por RG (hash exato) quando query parece RG', async () => {
       prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
-      prismaMock.passenger.findFirst.mockResolvedValue(buildPrismaPassenger());
+      prismaMock.passenger.findUnique.mockResolvedValue(buildPrismaPassenger());
 
       const result = await service.search(CONGREGATION_ID, '12.345.678-X', 1, 20, buildUser());
 
       expect(result.data).toHaveLength(1);
-      expect(encryptionMock.rgHashCandidates).toHaveBeenCalledWith('12345678X');
-      expect(prismaMock.passenger.findFirst).toHaveBeenCalledWith({
-        where: { congregationId: CONGREGATION_ID, rgHash: { in: RG_HASH_CANDIDATES } },
-        orderBy: { createdAt: 'asc' },
+      expect(encryptionMock.hash).toHaveBeenCalledWith('12345678X');
+      expect(prismaMock.passenger.findUnique).toHaveBeenCalledWith({
+        where: { congregationId_rgHash: { congregationId: CONGREGATION_ID, rgHash: RG_HASH } },
       });
-    });
-
-    it('deve achar passageiro antigo, com índice SHA-256, pela busca por RG', async () => {
-      const legacy = buildPrismaPassenger({ rgHash: LEGACY_RG_HASH });
-
-      prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
-      prismaMock.passenger.findFirst.mockImplementation(((args: { where: { rgHash: { in: string[] } } }) =>
-        Promise.resolve(args.where.rgHash.in.includes(legacy.rgHash) ? legacy : null)) as never);
-
-      const result = await service.search(CONGREGATION_ID, '12.345.678-X', 1, 20, buildUser());
-
-      expect(result.data).toHaveLength(1);
     });
 
     it('deve retornar lista vazia quando RG não é encontrado', async () => {
       prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
-      prismaMock.passenger.findFirst.mockResolvedValue(null);
+      prismaMock.passenger.findUnique.mockResolvedValue(null);
 
       const result = await service.search(CONGREGATION_ID, '99999999X', 1, 20, buildUser());
 
@@ -436,10 +406,10 @@ describe('PassengersService', () => {
       const result = await service.findByCircuit(CIRCUIT_ID, { q: '12.345.678-X' }, buildUser());
 
       expect(result.data).toHaveLength(1);
-      expect(encryptionMock.rgHashCandidates).toHaveBeenCalledWith('12345678X');
+      expect(encryptionMock.hash).toHaveBeenCalledWith('12345678X');
       expect(prismaMock.passenger.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { congregation: { circuitId: CIRCUIT_ID }, rgHash: { in: RG_HASH_CANDIDATES } },
+          where: { congregation: { circuitId: CIRCUIT_ID }, rgHash: RG_HASH },
         }),
       );
     });
@@ -460,7 +430,7 @@ describe('PassengersService', () => {
       expect(result.data).toHaveLength(1);
       expect(prismaMock.passenger.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { congregation: { id: CONGREGATION_ID, circuitId: CIRCUIT_ID }, rgHash: { in: RG_HASH_CANDIDATES } },
+          where: { congregation: { id: CONGREGATION_ID, circuitId: CIRCUIT_ID }, rgHash: RG_HASH },
         }),
       );
     });
@@ -609,8 +579,9 @@ describe('PassengersService', () => {
       encryptionMock.hash.mockReturnValue(newRgHash);
       encryptionMock.encrypt.mockReturnValue(newEncrypted);
 
-      prismaMock.passenger.findUnique.mockResolvedValueOnce(existing); // findOne
-      prismaMock.passenger.findFirst.mockResolvedValue(null); // uniqueness check
+      prismaMock.passenger.findUnique
+        .mockResolvedValueOnce(existing) // findOne
+        .mockResolvedValueOnce(null); // uniqueness check
       prismaMock.passenger.update.mockResolvedValue({
         ...existing,
         rgEncrypted: newEncrypted,
@@ -627,25 +598,23 @@ describe('PassengersService', () => {
       });
     });
 
-    it('deve ignorar o próprio registro na checagem de unicidade e regravar o índice como HMAC', async () => {
-      const existing = buildPrismaPassenger({ rgHash: LEGACY_RG_HASH });
+    it('deve pular verificação de unicidade quando RG não muda', async () => {
+      const existing = buildPrismaPassenger();
 
+      // hash retorna o mesmo que o existente
+      encryptionMock.hash.mockReturnValue(RG_HASH);
       encryptionMock.encrypt.mockReturnValue('new-encrypted');
 
       prismaMock.passenger.findUnique.mockResolvedValueOnce(existing);
-      prismaMock.passenger.findFirst.mockResolvedValue(null);
-      prismaMock.passenger.update.mockResolvedValue({ ...existing, rgHash: RG_HASH });
+      prismaMock.passenger.update.mockResolvedValue({
+        ...existing,
+        rgEncrypted: 'new-encrypted',
+      });
 
       await service.update(PASSENGER_ID, { rg: '12.345.678-X' }, buildUser());
 
-      expect(prismaMock.passenger.findFirst).toHaveBeenCalledWith({
-        where: { congregationId: CONGREGATION_ID, rgHash: { in: RG_HASH_CANDIDATES }, NOT: { id: PASSENGER_ID } },
-        orderBy: { createdAt: 'asc' },
-      });
-      expect(prismaMock.passenger.update).toHaveBeenCalledWith({
-        where: { id: PASSENGER_ID },
-        data: { rgEncrypted: 'new-encrypted', rgHash: RG_HASH },
-      });
+      // findUnique chamado apenas 1 vez (findOne do existing), não para verificar unicidade
+      expect(prismaMock.passenger.findUnique).toHaveBeenCalledTimes(1);
     });
 
     it('deve lançar NotFoundException quando o passageiro não existe', async () => {
@@ -661,8 +630,9 @@ describe('PassengersService', () => {
 
       encryptionMock.hash.mockReturnValue(newRgHash);
 
-      prismaMock.passenger.findUnique.mockResolvedValueOnce(existing); // findOne
-      prismaMock.passenger.findFirst.mockResolvedValue(conflict); // uniqueness check
+      prismaMock.passenger.findUnique
+        .mockResolvedValueOnce(existing) // findOne
+        .mockResolvedValueOnce(conflict); // uniqueness check
 
       await expect(service.update(PASSENGER_ID, { rg: '98.765.432-Y' }, buildUser())).rejects.toThrow(
         ConflictException,

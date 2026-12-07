@@ -95,9 +95,6 @@ const DAY_ID_1 = 'd1d2d3d4-0000-0000-0000-000000000001';
 const DAY_ID_2 = 'd1d2d3d4-0000-0000-0000-000000000002';
 const DAY_ID_3 = 'd1d2d3d4-0000-0000-0000-000000000003';
 const RG_HASH = 'a'.repeat(64);
-// Transição SUC-94: índice antigo (SHA-256), aceito junto com o HMAC nas consultas.
-const LEGACY_RG_HASH = 'c'.repeat(64);
-const RG_HASH_CANDIDATES = [RG_HASH, LEGACY_RG_HASH];
 const ENCRYPTED_RG = 'base64-encrypted-rg';
 const DECRYPTED_RG = '12345678X';
 
@@ -213,7 +210,6 @@ describe('EventPassengersService', () => {
       encrypt: jest.fn().mockReturnValue(ENCRYPTED_RG),
       decrypt: jest.fn().mockReturnValue(DECRYPTED_RG),
       hash: jest.fn().mockReturnValue(RG_HASH),
-      rgHashCandidates: jest.fn().mockReturnValue(RG_HASH_CANDIDATES),
     } as unknown as jest.Mocked<EncryptionService>;
     passengersServiceMock = {
       create: jest.fn(),
@@ -308,6 +304,7 @@ describe('EventPassengersService', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
       });
+      prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
       prismaMock.eventPassenger.create.mockResolvedValue(ep as never);
@@ -346,6 +343,7 @@ describe('EventPassengersService', () => {
           createdAt: new Date(),
           updatedAt: new Date(),
         });
+        prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger({ congregationId }));
         prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
         prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
         prismaMock.eventPassenger.create.mockResolvedValue(buildEventPassenger({ congregationId }) as never);
@@ -576,92 +574,6 @@ describe('EventPassengersService', () => {
       );
 
       await expect(service.create(EVENT_ID, user, { passengerId: PASSENGER_ID })).rejects.toThrow(ConflictException);
-    });
-
-    it('deve checar o RG entre congregações pelos dois índices (HMAC e SHA-256 antigo)', async () => {
-      prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
-      prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger({ rgHash: LEGACY_RG_HASH }));
-      prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
-      prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(buildEventPassenger() as never);
-
-      await service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID });
-
-      expect(encryptionMock.rgHashCandidates).toHaveBeenCalledWith(DECRYPTED_RG);
-      expect(prismaMock.eventPassenger.findFirst).toHaveBeenCalledWith({
-        where: {
-          eventId: EVENT_ID,
-          passenger: { rgHash: { in: RG_HASH_CANDIDATES } },
-          NOT: { passengerId: PASSENGER_ID },
-        },
-      });
-    });
-
-    it('deve recusar a inscrição quando o mesmo RG já está inscrito por outra congregação com índice antigo', async () => {
-      prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
-      prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
-      prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
-      // O outro registro só é achado se a consulta incluir o índice antigo entre os aceitos.
-      prismaMock.eventPassenger.findFirst.mockImplementation(((args: {
-        where: { passenger: { rgHash: { in: string[] } } };
-      }) =>
-        Promise.resolve(
-          args.where.passenger.rgHash.in.includes(LEGACY_RG_HASH)
-            ? buildEventPassenger({ passengerId: 'other-passenger' })
-            : null,
-        )) as never);
-
-      await expect(service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID })).rejects.toThrow(
-        ConflictException,
-      );
-    });
-
-    it('deve reaproveitar, na inscrição inline, o passageiro antigo (índice SHA-256) da congregação', async () => {
-      const legacy = buildPassenger({ rgHash: LEGACY_RG_HASH });
-
-      prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
-      passengersServiceMock.create.mockRejectedValue(new ConflictException('Já existe um passageiro com este RG'));
-      prismaMock.passenger.findFirst.mockImplementation(((args: { where: { rgHash: { in: string[] } } }) =>
-        Promise.resolve(args.where.rgHash.in.includes(LEGACY_RG_HASH) ? legacy : null)) as never);
-      prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
-      prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(buildEventPassenger() as never);
-
-      await service.create(EVENT_ID, buildUser(), { name: 'João Silva', rg: '12.345.678-x' });
-
-      expect(encryptionMock.rgHashCandidates).toHaveBeenCalledWith('12345678X');
-      expect(prismaMock.eventPassenger.create).toHaveBeenCalledWith(
-        expect.objectContaining({ data: expect.objectContaining({ passengerId: legacy.id }) }),
-      );
-    });
-
-    it('deve recusar a inscrição inline quando o mesmo RG já está inscrito por outra congregação com índice antigo', async () => {
-      prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
-      passengersServiceMock.create.mockResolvedValue({
-        id: PASSENGER_ID,
-        name: 'João Silva',
-        rg: DECRYPTED_RG,
-        phone: null,
-        observations: null,
-        congregationId: CONGREGATION_ID,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      });
-      prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
-      // A inscrição da outra congregação só é achada se a consulta incluir o índice antigo entre os aceitos.
-      prismaMock.eventPassenger.findFirst.mockImplementation(((args: {
-        where: { passenger: { rgHash: { in: string[] } } };
-      }) =>
-        Promise.resolve(
-          args.where.passenger.rgHash.in.includes(LEGACY_RG_HASH)
-            ? buildEventPassenger({ passengerId: 'other-passenger' })
-            : null,
-        )) as never);
-
-      await expect(service.create(EVENT_ID, buildUser(), { name: 'João Silva', rg: '12.345.678-X' })).rejects.toThrow(
-        ConflictException,
-      );
-      expect(prismaMock.eventPassenger.create).not.toHaveBeenCalled();
     });
 
     it('deve lançar NotFoundException quando passengerId não existe', async () => {

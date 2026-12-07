@@ -1,7 +1,7 @@
 import * as argon2 from 'argon2';
 import { createCipheriv, randomBytes } from 'crypto';
 import { HEX_KEY_PATTERN } from '../../src/common/encryption/encryption.constants';
-import { computeLegacyRgHash, computeRgHash } from '../../src/common/encryption/rg-hash';
+import { computeRgHash } from '../../src/common/encryption/rg-hash';
 import type { PrismaClient } from '../../src/generated/prisma/client';
 
 export interface SeedContext {
@@ -139,9 +139,4 @@ export async function seedCommon(prisma: PrismaClient): Promise<SeedContext> {
   console.log(`\nCommon seed completed: ${congregations.length} congregations for circuit ${circuit.name}`);
 
   return { circuit, congregations };
-}
-
-// Transição SUC-94 (sai na contração): índice antigo (SHA-256), para o seed não duplicar registros ainda não recalculados.
-export function legacyHashValue(plaintext: string): string {
-  return computeLegacyRgHash(plaintext);
 }
