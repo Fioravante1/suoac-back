@@ -36,8 +36,10 @@ export class PassengersService {
     const normalizedRg = this.normalizeRg(dto.rg);
     const rgHash = this.encryption.hash(normalizedRg);
 
-    const existing = await this.prisma.client.passenger.findUnique({
-      where: { congregationId_rgHash: { congregationId, rgHash } },
+    // Transição SUC-94 (sai na contração): procura também pelo índice antigo (SHA-256); a gravação é sempre o HMAC.
+    const existing = await this.prisma.client.passenger.findFirst({
+      where: { congregationId, rgHash: { in: this.encryption.rgHashCandidates(normalizedRg) } },
+      orderBy: { createdAt: 'asc' },
     });
 
     if (existing) {
@@ -127,9 +129,8 @@ export class PassengersService {
 
     if (query.q && RG_PATTERN.test(query.q)) {
       const normalizedRg = this.normalizeRg(query.q);
-      const rgHash = this.encryption.hash(normalizedRg);
-
-      const where = { ...baseWhere, rgHash };
+      // Transição SUC-94 (sai na contração): aceita o índice antigo (SHA-256) e o HMAC.
+      const where = { ...baseWhere, rgHash: { in: this.encryption.rgHashCandidates(normalizedRg) } };
 
       const [data, total] = await Promise.all([
         this.prisma.client.passenger.findMany({
@@ -186,10 +187,10 @@ export class PassengersService {
 
     if (isRgQuery) {
       const normalizedRg = this.normalizeRg(q);
-      const rgHash = this.encryption.hash(normalizedRg);
-
-      const passenger = await this.prisma.client.passenger.findUnique({
-        where: { congregationId_rgHash: { congregationId, rgHash } },
+      // Transição SUC-94 (sai na contração): aceita o índice antigo (SHA-256) e o HMAC.
+      const passenger = await this.prisma.client.passenger.findFirst({
+        where: { congregationId, rgHash: { in: this.encryption.rgHashCandidates(normalizedRg) } },
+        orderBy: { createdAt: 'asc' },
       });
 
       const data = passenger ? [this.toResponse(passenger)] : [];
@@ -263,10 +264,16 @@ export class PassengersService {
     const rgHash = normalizedRg !== undefined ? this.encryption.hash(normalizedRg) : undefined;
     const rgEncrypted = normalizedRg !== undefined ? this.encryption.encrypt(normalizedRg) : undefined;
 
+    // Transição SUC-94 (sai na contração): procura pelos dois índices e ignora o próprio registro (que pode ainda ter o SHA-256).
     const rgConflict =
-      rgHash !== undefined && rgHash !== existing.rgHash
-        ? await this.prisma.client.passenger.findUnique({
-            where: { congregationId_rgHash: { congregationId: existing.congregationId, rgHash } },
+      normalizedRg !== undefined
+        ? await this.prisma.client.passenger.findFirst({
+            where: {
+              congregationId: existing.congregationId,
+              rgHash: { in: this.encryption.rgHashCandidates(normalizedRg) },
+              NOT: { id },
+            },
+            orderBy: { createdAt: 'asc' },
           })
         : null;
 
