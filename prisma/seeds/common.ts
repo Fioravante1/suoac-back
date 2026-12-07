@@ -1,5 +1,7 @@
 import * as argon2 from 'argon2';
-import { createCipheriv, createHash, randomBytes } from 'crypto';
+import { createCipheriv, randomBytes } from 'crypto';
+import { HEX_KEY_PATTERN } from '../../src/common/encryption/encryption.constants';
+import { computeLegacyRgHash, computeRgHash } from '../../src/common/encryption/rg-hash';
 import type { PrismaClient } from '../../src/generated/prisma/client';
 
 export interface SeedContext {
@@ -64,8 +66,21 @@ export function encryptValue(plaintext: string): string {
   return Buffer.concat([iv, authTag, encrypted]).toString('base64');
 }
 
+function getRgHashKey(): Buffer {
+  const keyHex = process.env.RG_HASH_KEY;
+  if (!keyHex) {
+    throw new Error('RG_HASH_KEY environment variable is not set');
+  }
+  if (!HEX_KEY_PATTERN.test(keyHex)) {
+    throw new Error('RG_HASH_KEY must be exactly 32 bytes (64 hex chars)');
+  }
+  return Buffer.from(keyHex, 'hex');
+}
+
+// Mesmo cálculo de EncryptionService.hash (HMAC-SHA256 com RG_HASH_KEY): o seed precisa gravar o índice
+// que a API vai procurar.
 export function hashValue(plaintext: string): string {
-  return createHash('sha256').update(plaintext).digest('hex');
+  return computeRgHash(getRgHashKey(), plaintext);
 }
 
 export async function seedCommon(prisma: PrismaClient): Promise<SeedContext> {
@@ -124,4 +139,9 @@ export async function seedCommon(prisma: PrismaClient): Promise<SeedContext> {
   console.log(`\nCommon seed completed: ${congregations.length} congregations for circuit ${circuit.name}`);
 
   return { circuit, congregations };
+}
+
+// Transição SUC-94 (sai na contração): índice antigo (SHA-256), para o seed não duplicar registros ainda não recalculados.
+export function legacyHashValue(plaintext: string): string {
+  return computeLegacyRgHash(plaintext);
 }
