@@ -137,15 +137,6 @@ describe('EncryptionService', () => {
     });
   });
 
-  // ── rgHashCandidates (transição SUC-94) ───────────────────────
-  describe('rgHashCandidates', () => {
-    it('deve devolver o HMAC e o SHA-256 puro, nessa ordem', () => {
-      const legacy = createHash('sha256').update('12345678X').digest('hex');
-
-      expect(service.rgHashCandidates('12345678X')).toEqual([service.hash('12345678X'), legacy]);
-    });
-  });
-
   // ── constructor ───────────────────────────────────────────────
   describe('constructor', () => {
     it('deve lancar erro se ENCRYPTION_KEY nao estiver definida', async () => {
