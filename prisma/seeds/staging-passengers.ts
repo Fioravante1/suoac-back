@@ -1,5 +1,5 @@
 import type { PrismaClient } from '../../src/generated/prisma/client';
-import { type SeedContext, encryptValue, hashValue } from './common';
+import { type SeedContext, encryptValue, hashValue, legacyHashValue } from './common';
 
 const FIRST_NAMES = [
   // Masculinos
@@ -122,18 +122,23 @@ export async function seedStagingPassengers(prisma: PrismaClient, context: SeedC
       const phone = generatePhone(c, p);
       const observations = generateObservation(c, p);
 
-      await prisma.passenger.upsert({
-        where: { congregationId_rgHash: { congregationId: cong.id, rgHash } },
-        update: { name, rgEncrypted, phone, observations },
-        create: {
-          name,
-          rgEncrypted,
-          rgHash,
-          phone,
-          observations,
-          congregationId: cong.id,
-        },
+      // Transição SUC-94 (sai na contração): procura pelo índice novo e pelo antigo (SHA-256), para não
+      // duplicar quem ainda não foi recalculado, e regrava o índice como HMAC.
+      const existing = await prisma.passenger.findFirst({
+        where: { congregationId: cong.id, rgHash: { in: [rgHash, legacyHashValue(rg)] } },
+        orderBy: { createdAt: 'asc' },
       });
+
+      if (existing) {
+        await prisma.passenger.update({
+          where: { id: existing.id },
+          data: { name, rgEncrypted, rgHash, phone, observations },
+        });
+      } else {
+        await prisma.passenger.create({
+          data: { name, rgEncrypted, rgHash, phone, observations, congregationId: cong.id },
+        });
+      }
       congCreated++;
     }
 

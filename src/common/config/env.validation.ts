@@ -1,9 +1,11 @@
+import { HEX_KEY_PATTERN } from '../encryption/encryption.constants';
+
 /**
  * Validação fail-fast das variáveis de ambiente sensíveis no boot da aplicação.
  *
  * Diferente da checagem de mera presença feita em cada service, aqui validamos
  * também a *força* dos segredos (comprimento mínimo / formato), evitando que a
- * aplicação suba com um JWT_SECRET fraco ou um ENCRYPTION_KEY malformado.
+ * aplicação suba com um JWT_SECRET fraco ou um ENCRYPTION_KEY ou RG_HASH_KEY malformado.
  */
 
 const MIN_SECRET_LENGTH = 32;
@@ -26,9 +28,30 @@ export function validateEnv(config: Record<string, unknown>): Record<string, unk
   requireMinLength('JWT_REFRESH_SECRET', MIN_SECRET_LENGTH);
   requireMinLength('PASSWORD_PEPPER', MIN_SECRET_LENGTH);
 
+  // `Buffer.from(valor, 'hex')` ignora caracteres não hexadecimais em silêncio,
+  // então o formato é checado antes, pela regex.
+  const requireHexKey = (key: string): void => {
+    const value = config[key];
+    if (typeof value !== 'string' || !HEX_KEY_PATTERN.test(value)) {
+      errors.push(`${key} deve ser uma string hexadecimal de 64 caracteres (32 bytes)`);
+    }
+  };
+
+  requireHexKey('ENCRYPTION_KEY');
+  requireHexKey('RG_HASH_KEY');
+
+  // A chave do índice do RG precisa ser independente da que cifra o RG: com a
+  // mesma chave, o vazamento de uma entregaria as duas defesas.
   const encryptionKey = config['ENCRYPTION_KEY'];
-  if (typeof encryptionKey !== 'string' || !/^[0-9a-fA-F]{64}$/.test(encryptionKey)) {
-    errors.push('ENCRYPTION_KEY deve ser uma string hexadecimal de 64 caracteres (32 bytes)');
+  const rgHashKey = config['RG_HASH_KEY'];
+  const bothKeysAreWellFormed =
+    typeof encryptionKey === 'string' &&
+    typeof rgHashKey === 'string' &&
+    HEX_KEY_PATTERN.test(encryptionKey) &&
+    HEX_KEY_PATTERN.test(rgHashKey);
+
+  if (bothKeysAreWellFormed && encryptionKey.toLowerCase() === rgHashKey.toLowerCase()) {
+    errors.push('RG_HASH_KEY deve ser diferente de ENCRYPTION_KEY');
   }
 
   const requirePresence = (key: string, reason: string): void => {
