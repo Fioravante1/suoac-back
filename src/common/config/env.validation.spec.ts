@@ -6,6 +6,7 @@ describe('validateEnv', () => {
     JWT_REFRESH_SECRET: 'b'.repeat(32),
     PASSWORD_PEPPER: 'c'.repeat(32),
     ENCRYPTION_KEY: 'a'.repeat(64),
+    RG_HASH_KEY: 'b'.repeat(64),
     FRONTEND_URL: 'http://localhost:3000',
   });
 
@@ -40,9 +41,35 @@ describe('validateEnv', () => {
     expect(() => validateEnv(config)).toThrow('ENCRYPTION_KEY');
   });
 
+  it('deve lançar erro quando RG_HASH_KEY está ausente', () => {
+    const config = validConfig();
+    delete config['RG_HASH_KEY'];
+    expect(() => validateEnv(config)).toThrow('RG_HASH_KEY deve ser uma string hexadecimal de 64 caracteres');
+  });
+
+  it('deve lançar erro quando RG_HASH_KEY não é hex', () => {
+    const config = { ...validConfig(), RG_HASH_KEY: 'z'.repeat(64) };
+    expect(() => validateEnv(config)).toThrow('RG_HASH_KEY deve ser uma string hexadecimal');
+  });
+
+  it('deve lançar erro quando RG_HASH_KEY tem comprimento incorreto', () => {
+    const config = { ...validConfig(), RG_HASH_KEY: 'ab'.repeat(31) };
+    expect(() => validateEnv(config)).toThrow('RG_HASH_KEY deve ser uma string hexadecimal');
+  });
+
+  it('deve lançar erro quando RG_HASH_KEY é igual à ENCRYPTION_KEY', () => {
+    const config = { ...validConfig(), RG_HASH_KEY: 'a'.repeat(64) };
+    expect(() => validateEnv(config)).toThrow('RG_HASH_KEY deve ser diferente de ENCRYPTION_KEY');
+  });
+
+  it('deve tratar maiúsculas e minúsculas como a mesma chave ao comparar', () => {
+    const config = { ...validConfig(), RG_HASH_KEY: 'A'.repeat(64) };
+    expect(() => validateEnv(config)).toThrow('RG_HASH_KEY deve ser diferente de ENCRYPTION_KEY');
+  });
+
   it('deve acumular múltiplos erros na mensagem', () => {
     expect(() => validateEnv({})).toThrow(
-      /JWT_SECRET[\s\S]*JWT_REFRESH_SECRET[\s\S]*PASSWORD_PEPPER[\s\S]*ENCRYPTION_KEY/,
+      /JWT_SECRET[\s\S]*JWT_REFRESH_SECRET[\s\S]*PASSWORD_PEPPER[\s\S]*ENCRYPTION_KEY[\s\S]*RG_HASH_KEY/,
     );
   });
 

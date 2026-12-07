@@ -1,25 +1,38 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'crypto';
-import { ENCRYPTION_CONFIG } from './encryption.constants';
+import { createCipheriv, createDecipheriv, randomBytes } from 'crypto';
+import { ENCRYPTION_CONFIG, HEX_KEY_PATTERN } from './encryption.constants';
+import { computeLegacyRgHash, computeRgHash } from './rg-hash';
 
 @Injectable()
 export class EncryptionService {
   private readonly key: Buffer;
+  private readonly hashKey: Buffer;
 
   constructor(private readonly config: ConfigService) {
-    const keyHex = this.config.get<string>('ENCRYPTION_KEY');
+    this.key = this.loadHexKey('ENCRYPTION_KEY');
+    this.hashKey = this.loadHexKey('RG_HASH_KEY');
+
+    // Com a mesma chave, o vazamento de uma entregaria as duas defesas (cifra e índice do RG).
+    if (this.key.equals(this.hashKey)) {
+      throw new Error('RG_HASH_KEY must be different from ENCRYPTION_KEY');
+    }
+  }
+
+  private loadHexKey(name: string): Buffer {
+    const keyHex = this.config.get<string>(name);
     if (!keyHex) {
-      throw new Error('ENCRYPTION_KEY environment variable is not set');
+      throw new Error(`${name} environment variable is not set`);
     }
 
-    this.key = Buffer.from(keyHex, 'hex');
-
-    if (this.key.length !== ENCRYPTION_CONFIG.KEY_LENGTH) {
+    // Buffer.from(..., 'hex') descarta caracteres não hexadecimais em silêncio; a regex fecha essa brecha.
+    if (!HEX_KEY_PATTERN.test(keyHex)) {
       throw new Error(
-        `ENCRYPTION_KEY must be exactly ${ENCRYPTION_CONFIG.KEY_LENGTH} bytes (${ENCRYPTION_CONFIG.KEY_LENGTH * 2} hex chars), got ${this.key.length} bytes`,
+        `${name} must be exactly ${ENCRYPTION_CONFIG.KEY_LENGTH} bytes (${ENCRYPTION_CONFIG.KEY_LENGTH * 2} hex chars)`,
       );
     }
+
+    return Buffer.from(keyHex, 'hex');
   }
 
   encrypt(plaintext: string): string {
@@ -53,7 +66,17 @@ export class EncryptionService {
     return decipher.update(encrypted, undefined, 'utf-8') + decipher.final('utf-8');
   }
 
+  /** Índice gravado em `passengers.rg_hash`: sempre o HMAC. */
   hash(plaintext: string): string {
-    return createHash('sha256').update(plaintext).digest('hex');
+    return computeRgHash(this.hashKey, plaintext);
+  }
+
+  /**
+   * Índices aceitos na busca por RG: o HMAC e o SHA-256 antigo, porque entre o deploy e o recálculo
+   * (`scripts/rehash-rg-hmac.ts`) há registros nos dois formatos. Só para consulta, nunca para gravar.
+   * Transição SUC-94 (sai na contração).
+   */
+  rgHashCandidates(normalizedRg: string): string[] {
+    return [this.hash(normalizedRg), computeLegacyRgHash(normalizedRg)];
   }
 }
