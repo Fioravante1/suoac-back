@@ -12,7 +12,7 @@ services:
     container_name: suoac-db-test
     restart: 'no'
     ports:
-      - '5433:5432'
+      - '127.0.0.1:5433:5432'
     environment:
       POSTGRES_USER: suoac
       POSTGRES_PASSWORD: suoac_test
