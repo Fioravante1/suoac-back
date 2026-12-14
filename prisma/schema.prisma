@@ -142,9 +142,6 @@ model User {
   /// dependente de formatação.
   phone              String?   @db.VarChar(20)
   passwordHash       String?   @map("password_hash") @db.VarChar(255)
-  /// Legado: a sessão passou para `Session` (SUC-77). Nada mais lê nem grava esta
-  /// coluna; ela fica até o deploy seguinte à migration, que a remove (contract).
-  refreshTokenHash   String?   @map("refresh_token_hash") @db.VarChar(255)
   /// Versao da sessao. Toda redefinicao ou troca de senha incrementa, e o
   /// JwtAuthGuard recusa access tokens emitidos com versao anterior — e o que
   /// mata o token roubado no instante da redefinicao, sem esperar os 15 minutos

@@ -68,7 +68,6 @@ function buildUserRaw(
     email: string;
     phone: string | null;
     passwordHash: string | null;
-    refreshTokenHash: string | null;
     role: UserRole;
     isActive: boolean;
     mustChangePassword: boolean;
@@ -82,7 +81,6 @@ function buildUserRaw(
   email: string;
   phone: string | null;
   passwordHash: string | null;
-  refreshTokenHash: string | null;
   role: UserRole;
   isActive: boolean;
   mustChangePassword: boolean;
@@ -101,7 +99,6 @@ function buildUserRaw(
     email: overrides.email ?? 'joao@example.com',
     phone: overrides.phone ?? null,
     passwordHash: overrides.passwordHash ?? FAKE_HASH,
-    refreshTokenHash: overrides.refreshTokenHash ?? null,
     role: overrides.role ?? 'CIRCUIT_COORDINATOR',
     isActive: overrides.isActive ?? true,
     mustChangePassword: overrides.mustChangePassword ?? false,
