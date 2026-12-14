@@ -11,7 +11,7 @@ paths:
 ### Stack
 - **Modulo**: `@nestjs/jwt` com guard customizado (`CanActivate`) — sem Passport
 - **Tokens**: Access token (15min) + Refresh token (7d) com rotation
-- **Sessão por dispositivo**: cada login cria uma linha em `Session` (hash SHA-256 do refresh em `Session.refreshTokenHash`, `extended`, `expiresAt`). O `sid` dela viaja no access e no refresh token. `User.refreshTokenHash` é legado e sai no deploy seguinte à migration
+- **Sessão por dispositivo**: cada login cria uma linha em `Session` (hash SHA-256 do refresh em `Session.refreshTokenHash`, `extended`, `expiresAt`). O `sid` dela viaja no access e no refresh token. A coluna `users.refresh_token_hash`, do formato anterior, saiu no SUC-81
 
 ### Fluxo
 1. `POST /auth/login` — valida email/senha, retorna `{ accessToken, refreshToken, user }`
