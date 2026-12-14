@@ -7,6 +7,8 @@ import { AuthService } from '../src/auth/auth.service';
 import { CircuitSignupService } from '../src/auth/circuit-signup.service';
 import type { CreateCircuitSignupDto } from '../src/auth/dto/create-circuit-signup.dto';
 import { PasswordResetService } from '../src/auth/password-reset.service';
+import { validationExceptionFactory } from '../src/common/validation/validation-exception.factory';
+import { PASSWORD_COMPLEXITY_MESSAGE } from '../src/common/validators/password.constants';
 
 function buildPayload(circuit: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -43,6 +45,7 @@ describe('Contrato HTTP do autocadastro de circuito (e2e)', () => {
         whitelist: true,
         forbidNonWhitelisted: true,
         transform: true,
+        exceptionFactory: validationExceptionFactory,
       }),
     );
     await app.init();
@@ -73,6 +76,20 @@ describe('Contrato HTTP do autocadastro de circuito (e2e)', () => {
       .expect(400);
 
     expect(requestSignup).not.toHaveBeenCalled();
+  });
+
+  it('responde a senha fraca com o caminho completo do campo e a frase inteira', async () => {
+    const payload = buildPayload({ name: 'SP-17', city: 'Campinas', state: 'SP' });
+    (payload.coordinator as Record<string, unknown>).password = 'senhafraca123';
+
+    const response = await request(app.getHttpServer()).post('/auth/circuit-signups').send(payload).expect(400);
+
+    expect(response.body).toEqual({
+      statusCode: 400,
+      message: [PASSWORD_COMPLEXITY_MESSAGE],
+      error: 'Bad Request',
+      fields: [{ field: 'coordinator.password', message: PASSWORD_COMPLEXITY_MESSAGE }],
+    });
   });
 
   it('recusa um identificador atual acima de 20 caracteres', async () => {

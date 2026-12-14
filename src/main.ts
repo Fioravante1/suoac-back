@@ -6,6 +6,7 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
+import { validationExceptionFactory } from './common/validation/validation-exception.factory';
 
 function buildCorsOrigin(env: string | undefined): boolean | RegExp | string[] {
   if (!env || env === 'development') {
@@ -73,12 +74,14 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Pipe global: valida automaticamente todo request body contra o DTO.
+  // Pipe global: valida automaticamente todo request body contra o DTO. A
+  // `exceptionFactory` separa o caminho do campo da frase (SUC-61).
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
       forbidNonWhitelisted: true,
       transform: true,
+      exceptionFactory: validationExceptionFactory,
     }),
   );
 
