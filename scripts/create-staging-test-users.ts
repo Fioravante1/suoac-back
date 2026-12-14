@@ -82,7 +82,6 @@ async function main(): Promise<void> {
         circuitId: circuit.id,
         congregationId: congregation.id,
         mustChangePassword: true,
-        refreshTokenHash: null,
       },
       create: {
         name: user.name,

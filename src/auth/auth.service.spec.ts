@@ -29,7 +29,6 @@ function buildUserForAuth(
     id: string;
     passwordHash: string | null;
     isActive: boolean;
-    refreshTokenHash: string | null;
     mustChangePassword: boolean;
     sessionVersion: number;
   }> = {},
@@ -38,7 +37,6 @@ function buildUserForAuth(
   name: string;
   email: string;
   passwordHash: string | null;
-  refreshTokenHash: string | null;
   role: string;
   isActive: boolean;
   mustChangePassword: boolean;
@@ -53,7 +51,6 @@ function buildUserForAuth(
     name: 'João Silva',
     email: 'joao@example.com',
     passwordHash: overrides.passwordHash ?? FAKE_HASH,
-    refreshTokenHash: overrides.refreshTokenHash ?? null,
     role: 'CIRCUIT_COORDINATOR',
     isActive: overrides.isActive ?? true,
     mustChangePassword: overrides.mustChangePassword ?? false,
