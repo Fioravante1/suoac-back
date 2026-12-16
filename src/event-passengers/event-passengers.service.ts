@@ -12,6 +12,7 @@ import {
   canExportSensitivePassengerData,
   checkCircuitOwnership,
   checkCongregationPermission,
+  getUserCongregationIds,
   isCircuitRole,
 } from '../common/authorization/circuit-ownership.util';
 import { resolveCongregationScope } from '../common/authorization/congregation-scope.util';
@@ -857,13 +858,16 @@ export class EventPassengersService {
       throw new UnprocessableEntityException('Informe a congregação do passageiro novo');
     }
 
-    if (!user.congregationId) {
+    const allowedIds = getUserCongregationIds(user);
+    const targetCongregationId = requestedCongregationId ?? user.congregationId ?? allowedIds[0];
+
+    if (!targetCongregationId) {
       throw new ForbiddenException('Usuário de congregação sem congregação vinculada');
     }
 
-    checkCongregationPermission(user, requestedCongregationId ?? user.congregationId, 'passageiros');
+    checkCongregationPermission(user, targetCongregationId, 'passageiros');
 
-    return user.congregationId;
+    return targetCongregationId;
   }
 
   private async resolveInlinePassenger(

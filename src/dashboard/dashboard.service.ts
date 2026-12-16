@@ -1,7 +1,11 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { AuditLogService } from '../audit-log/audit-log.service';
-import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
+import {
+  checkCircuitOwnership,
+  getUserCongregationIds,
+  isCircuitRole,
+} from '../common/authorization/circuit-ownership.util';
 import { PDF_CONTENT_TYPE, XLSX_CONTENT_TYPE, type ExportFormat } from '../common/export/export.constants';
 import type { ExportFileResult, FinancialSummaryExportData } from '../common/export/financial-export.interface';
 import { addMoney, formatMoney, subtractMoney } from '../common/money/money.util';
@@ -380,11 +384,17 @@ export class DashboardService {
       return congregationId ?? null;
     }
 
-    if (!user.congregationId) {
+    const allowedIds = getUserCongregationIds(user);
+    const defaultId = user.congregationId ?? allowedIds[0];
+    if (!defaultId) {
       throw new ForbiddenException('Usuário de congregação sem congregação vinculada');
     }
 
-    return user.congregationId;
+    if (congregationId && allowedIds.includes(congregationId)) {
+      return congregationId;
+    }
+
+    return defaultId;
   }
 
   private resolveCongregationFilter(user: JwtPayload): { congregationId?: string } {
@@ -392,11 +402,12 @@ export class DashboardService {
       return {};
     }
 
-    if (!user.congregationId) {
+    const allowedIds = getUserCongregationIds(user);
+    if (allowedIds.length === 0) {
       throw new ForbiddenException('Usuário de congregação sem congregação vinculada');
     }
 
-    return { congregationId: user.congregationId };
+    return { congregationId: user.congregationId ?? allowedIds[0] };
   }
 
   private computeFinancialTotals(breakdown: BreakdownEntry[]): {

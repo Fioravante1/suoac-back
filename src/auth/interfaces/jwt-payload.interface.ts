@@ -5,6 +5,12 @@ export interface JwtPayload {
   circuitId: string;
   congregationId: string | null;
   /**
+   * Todas as congregações vinculadas ao usuário no circuito (SUC-66).
+   * Opcional para retrocompatibilidade com tokens emitidos antes da tabela
+   * `user_congregations`; ausência cai em `[congregationId]` quando presente.
+   */
+  congregationIds?: string[];
+  /**
    * Opcional para compatibilidade com tokens emitidos antes da feature de troca
    * obrigatória. Ausência é tratada como `false` (sem troca pendente).
    */

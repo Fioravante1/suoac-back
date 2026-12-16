@@ -15,6 +15,19 @@ export function canExportSensitivePassengerData(role: string): boolean {
   return role === 'CIRCUIT_COORDINATOR' || role === 'CIRCUIT_ASSISTANT';
 }
 
+/**
+ * Retorna a lista deduplicada de congregações vinculadas ao usuário (SUC-66),
+ * unindo `congregationIds` (vínculos N:N) com `congregationId` (primária /
+ * tokens emitidos antes do deploy).
+ */
+export function getUserCongregationIds(user: JwtPayload): string[] {
+  const ids = new Set<string>(user.congregationIds ?? []);
+  if (user.congregationId) {
+    ids.add(user.congregationId);
+  }
+  return Array.from(ids);
+}
+
 export function checkCircuitOwnership(user: JwtPayload, resourceCircuitId: string): void {
   if (user.circuitId !== resourceCircuitId) {
     throw new ForbiddenException('Sem permissão para acessar recursos de outro circuito');
@@ -26,7 +39,12 @@ export function checkCongregationPermission(
   resourceCongregationId: string,
   context = 'recursos',
 ): void {
-  if (!isCircuitRole(user.role) && user.congregationId !== resourceCongregationId) {
+  if (isCircuitRole(user.role)) {
+    return;
+  }
+
+  const allowedIds = getUserCongregationIds(user);
+  if (!allowedIds.includes(resourceCongregationId)) {
     throw new ForbiddenException(`Sem permissão para operar ${context} de outra congregação`);
   }
 }
