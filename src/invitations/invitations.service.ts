@@ -19,7 +19,7 @@ import { HashingService } from '../common/hashing/hashing.service';
 import { normalizeEmail } from '../common/validators/email.transform';
 import { onlyDigits } from '../common/validators/phone.constants';
 import { Prisma } from '../generated/prisma/client';
-import type { InvitationDeclineReason } from '../generated/prisma/enums';
+import { UserRole, type InvitationDeclineReason } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AcceptInvitationDto } from './dto/accept-invitation.dto';
 import type { DeclineInvitationDto } from './dto/decline-invitation.dto';
@@ -331,6 +331,23 @@ export class InvitationsService {
   ): Promise<SessionUserRow> {
     try {
       return await this.prisma.client.$transaction(async (tx) => {
+        if (invitation.role === UserRole.CONGREGATION_ASSISTANT) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('congregation-assistant'), hashtext(${invitation.congregationId}))`;
+
+          const existingAssistant = await tx.user.findFirst({
+            where: {
+              congregationId: invitation.congregationId,
+              role: UserRole.CONGREGATION_ASSISTANT,
+              isActive: true,
+            },
+            select: { id: true },
+          });
+
+          if (existingAssistant) {
+            throw new ConflictException('Já existe um assistente ativo nesta congregação');
+          }
+        }
+
         const claimed = await tx.invitation.updateMany({
           where: {
             id: invitation.id,
@@ -653,7 +670,14 @@ export class InvitationsService {
   ): Promise<void> {
     try {
       await this.emailSender.send(
-        buildInvitationEmail(invitation.email, invitation.name, inviterName, congregationName, link),
+        buildInvitationEmail(
+          invitation.email,
+          invitation.name,
+          inviterName,
+          congregationName,
+          link,
+          invitation.role as UserRole,
+        ),
       );
       this.logger.log(`E-mail de convite enviado — invitationId=${invitation.id}`);
     } catch (err: unknown) {
