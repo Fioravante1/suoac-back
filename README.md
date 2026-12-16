@@ -361,6 +361,20 @@ npm run typecheck
 npm run lint:fix
 ```
 
+### Testes E2E
+
+A suíte E2E exercita fluxos críticos ponta a ponta contra um PostgreSQL 16 isolado (`docker-compose.test.yml`, porta `5433`, banco `suoac_test` em `tmpfs`) — sem tocar o banco de desenvolvimento e sem depender de `.env.test` local:
+
+```bash
+# Sobe o banco de teste, aplica migrations, roda todas as suítes com --runInBand e derruba o contêiner
+npm run test:e2e
+
+# Filtrar uma suíte específica
+npm run test:e2e -- test/password-reset.e2e-spec.ts
+```
+
+No CI, a suíte roda no job `E2E Tests` (`.github/workflows/ci.yml`), em paralelo com `Quality Gate`, usando um service container `postgres:16-alpine` (`CI_E2E_EXTERNAL_DB=1`).
+
 ### Configurações de Editor
 Para manter consistência de estilo de código:
 - O projeto possui um `.editorconfig`.
