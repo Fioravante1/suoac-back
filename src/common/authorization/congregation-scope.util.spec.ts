@@ -17,6 +17,7 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
     role: overrides.role ?? 'CIRCUIT_COORDINATOR',
     circuitId: overrides.circuitId ?? CIRCUIT_ID,
     congregationId: overrides.congregationId !== undefined ? overrides.congregationId : CONGREGATION_ID,
+    ...(overrides.congregationIds !== undefined && { congregationIds: overrides.congregationIds }),
   };
 }
 
@@ -97,6 +98,21 @@ describe('resolveCongregationScope', () => {
       const user = buildUser({ role: 'CONGREGATION_COORDINATOR', congregationId: null });
 
       await expect(resolveCongregationScope(prisma, user, CIRCUIT_ID)).rejects.toThrow(ForbiddenException);
+    });
+
+    it('deve aceitar congregação secundária presente em congregationIds e bloquear não vinculada', async () => {
+      const user = buildUser({
+        role: 'CONGREGATION_COORDINATOR',
+        congregationId: CONGREGATION_ID,
+        congregationIds: [CONGREGATION_ID, OTHER_CONGREGATION_ID],
+      });
+
+      const scope = await resolveCongregationScope(prisma, user, CIRCUIT_ID, OTHER_CONGREGATION_ID);
+      expect(scope).toBe(OTHER_CONGREGATION_ID);
+
+      await expect(
+        resolveCongregationScope(prisma, user, CIRCUIT_ID, 'cccccccc-0000-0000-0000-000000000099'),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });

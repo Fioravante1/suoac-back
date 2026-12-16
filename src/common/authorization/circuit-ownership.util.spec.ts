@@ -17,6 +17,7 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
     role: overrides.role ?? 'CIRCUIT_COORDINATOR',
     circuitId: overrides.circuitId ?? CIRCUIT_ID,
     congregationId: overrides.congregationId ?? CONGREGATION_ID,
+    ...(overrides.congregationIds && { congregationIds: overrides.congregationIds }),
   };
 }
 
@@ -103,5 +104,17 @@ describe('checkCongregationPermission', () => {
     expect(() => checkCongregationPermission(user, 'outra-congregacao')).toThrow(
       'Sem permissão para operar recursos de outra congregação',
     );
+  });
+
+  it('deve permitir acesso a todas as congregações vinculadas em congregationIds (SUC-66)', () => {
+    const user = buildUser({
+      role: 'CONGREGATION_COORDINATOR',
+      congregationId: CONGREGATION_ID,
+      congregationIds: [CONGREGATION_ID, 'segunda-congregacao'],
+    });
+
+    expect(() => checkCongregationPermission(user, CONGREGATION_ID)).not.toThrow();
+    expect(() => checkCongregationPermission(user, 'segunda-congregacao')).not.toThrow();
+    expect(() => checkCongregationPermission(user, 'terceira-congregacao')).toThrow(ForbiddenException);
   });
 });

@@ -123,14 +123,17 @@ async function captureError(promise: Promise<unknown>): Promise<unknown> {
 describe('InvitationsService', () => {
   let service: InvitationsService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
-  let hashingMock: jest.Mocked<Pick<HashingService, 'hash'>>;
+  let hashingMock: jest.Mocked<Pick<HashingService, 'hash' | 'verify'>>;
   let emailSenderMock: jest.Mocked<Pick<EmailSender, 'send'>>;
   let authServiceMock: jest.Mocked<Pick<AuthService, 'issueSession'>>;
   let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
-    hashingMock = { hash: jest.fn().mockResolvedValue(PASSWORD_HASH) };
+    hashingMock = {
+      hash: jest.fn().mockResolvedValue(PASSWORD_HASH),
+      verify: jest.fn().mockResolvedValue(false),
+    };
     emailSenderMock = { send: jest.fn().mockResolvedValue(undefined) };
     authServiceMock = {
       issueSession: jest.fn().mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh', user: {} }),
@@ -978,10 +981,11 @@ describe('InvitationsService', () => {
       const err = await captureError(service.create({ ...input, email: ' MARIA@Example.COM ' }, buildActor()));
 
       expect(errorCodeOf(err)).toBe(INVITATION_ERROR_CODE.EMAIL_ALREADY_REGISTERED);
-      expect(prismaMock.user.findUnique).toHaveBeenCalledWith({
-        where: { email: 'maria@example.com' },
-        select: { id: true },
-      });
+      expect(prismaMock.user.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { email: 'maria@example.com' },
+        }),
+      );
       expect(prismaMock.invitation.create).not.toHaveBeenCalled();
     });
   });
@@ -1166,6 +1170,106 @@ describe('InvitationsService', () => {
       prismaMock.invitation.findUnique.mockResolvedValue(buildInvitation({ circuitId: OTHER_CIRCUIT_ID }) as never);
 
       await expect(service.revoke(INVITATION_ID, buildActor())).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  // ── vínculo de usuário existente (SUC-66) ──────────────────────
+  describe('accept para usuário existente (SUC-66)', () => {
+    const EXISTING_USER_ID = 'u1u2u3u4-0000-0000-0000-000000000099';
+    const EXISTING_CONGREGATION_ID = 'b1b2b3b4-0000-0000-0000-000000000099';
+    const EXISTING_TOKEN = 'a'.repeat(64);
+    const existingAcceptDto = {
+      name: 'Maria Silva',
+      phone: '11999990000',
+      password: 'Password123!',
+    };
+    const existingUser = {
+      id: EXISTING_USER_ID,
+      name: 'Maria Silva',
+      email: 'maria@example.com',
+      phone: '11999990000',
+      role: 'CONGREGATION_COORDINATOR',
+      circuitId: CIRCUIT_ID,
+      congregationId: EXISTING_CONGREGATION_ID,
+      mustChangePassword: false,
+      isActive: true,
+      sessionVersion: 0,
+      passwordHash: '$argon2id$existing',
+      congregations: [{ congregationId: EXISTING_CONGREGATION_ID }],
+    };
+
+    beforeEach(() => {
+      prismaMock.invitation.findUnique.mockResolvedValue(buildInvitation() as never);
+      prismaMock.invitation.updateMany.mockResolvedValue({ count: 1 });
+      prismaMock.userCongregation.upsert.mockResolvedValue({ id: 'link-existing' } as never);
+      prismaMock.userCongregation.create.mockResolvedValue({ id: 'link-new' } as never);
+    });
+
+    it('deve vincular usuário existente do mesmo circuito e papel quando a senha atual confere', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(existingUser as never);
+      hashingMock.verify.mockResolvedValue(true);
+
+      const result = await service.accept(EXISTING_TOKEN, existingAcceptDto);
+
+      expect(prismaMock.userCongregation.create).toHaveBeenCalledWith({
+        data: {
+          userId: EXISTING_USER_ID,
+          congregationId: CONGREGATION_ID,
+          role: 'CONGREGATION_COORDINATOR',
+        },
+      });
+      expect(authServiceMock.issueSession).toHaveBeenCalledWith(existingUser);
+      expect(result).toEqual({ accessToken: 'access', refreshToken: 'refresh', user: {} });
+    });
+
+    it('deve lançar 401 estruturado quando a senha atual não confere', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(existingUser as never);
+      hashingMock.verify.mockResolvedValue(false);
+
+      const err = await captureError(service.accept(EXISTING_TOKEN, existingAcceptDto));
+
+      expect(errorCodeOf(err)).toBe(INVITATION_ERROR_CODE.EXISTING_ACCOUNT_PASSWORD_INVALID);
+      expect(prismaMock.userCongregation.create).not.toHaveBeenCalled();
+    });
+
+    it('deve lançar 409 quando o usuário existente tem papel diferente do convite (previne escalonamento)', async () => {
+      prismaMock.user.findUnique.mockResolvedValue({ ...existingUser, role: 'CONGREGATION_ASSISTANT' } as never);
+
+      const err = await captureError(service.accept(EXISTING_TOKEN, existingAcceptDto));
+
+      expect(errorCodeOf(err)).toBe(INVITATION_ERROR_CODE.EMAIL_ALREADY_REGISTERED);
+      expect(prismaMock.userCongregation.create).not.toHaveBeenCalled();
+    });
+
+    it('deve lançar 409 quando o usuário existente pertence a outro circuito', async () => {
+      prismaMock.user.findUnique.mockResolvedValue({ ...existingUser, circuitId: OTHER_CIRCUIT_ID } as never);
+
+      const err = await captureError(service.accept(EXISTING_TOKEN, existingAcceptDto));
+
+      expect(errorCodeOf(err)).toBe(INVITATION_ERROR_CODE.EMAIL_ALREADY_REGISTERED);
+    });
+
+    it('deve lançar 409 quando o usuário já está vinculado à congregação do convite', async () => {
+      prismaMock.user.findUnique.mockResolvedValue({
+        ...existingUser,
+        congregations: [{ congregationId: EXISTING_CONGREGATION_ID }, { congregationId: CONGREGATION_ID }],
+      } as never);
+
+      const err = await captureError(service.accept(EXISTING_TOKEN, existingAcceptDto));
+
+      expect(errorCodeOf(err)).toBe(INVITATION_ERROR_CODE.EMAIL_ALREADY_REGISTERED);
+    });
+
+    it('deve converter P2002 concorrente na criação do vínculo em 409', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(existingUser as never);
+      hashingMock.verify.mockResolvedValue(true);
+      prismaMock.userCongregation.create.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('Unique constraint', { code: 'P2002', clientVersion: '7.0.0' }),
+      );
+
+      const err = await captureError(service.accept(EXISTING_TOKEN, existingAcceptDto));
+
+      expect(errorCodeOf(err)).toBe(INVITATION_ERROR_CODE.EMAIL_ALREADY_REGISTERED);
     });
   });
 });

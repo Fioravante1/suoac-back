@@ -195,6 +195,12 @@ describe('UsersService', () => {
           role: baseDto.role,
           circuitId: CIRCUIT_ID,
           congregationId: CONGREGATION_ID,
+          congregations: {
+            create: {
+              congregationId: CONGREGATION_ID,
+              role: baseDto.role,
+            },
+          },
           mustChangePassword: true,
         },
       });

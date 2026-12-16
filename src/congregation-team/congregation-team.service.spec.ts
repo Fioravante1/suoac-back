@@ -35,7 +35,8 @@ describe('CongregationTeamService', () => {
   let service: CongregationTeamService;
   let prismaClient: {
     congregation: { findUnique: jest.Mock };
-    user: { findUnique: jest.Mock; findFirst: jest.Mock; updateMany: jest.Mock };
+    user: { findUnique: jest.Mock; findFirst: jest.Mock; update: jest.Mock; updateMany: jest.Mock };
+    userCongregation: { deleteMany: jest.Mock; findFirst: jest.Mock };
     invitation: { findFirst: jest.Mock; create: jest.Mock; updateMany: jest.Mock };
     session: { deleteMany: jest.Mock };
     auditLog: { create: jest.Mock };
@@ -47,7 +48,16 @@ describe('CongregationTeamService', () => {
   beforeEach(async () => {
     prismaClient = {
       congregation: { findUnique: jest.fn() },
-      user: { findUnique: jest.fn(), findFirst: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      user: {
+        findUnique: jest.fn(),
+        findFirst: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      userCongregation: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
       invitation: {
         findFirst: jest.fn(),
         create: jest.fn(),

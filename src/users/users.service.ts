@@ -39,6 +39,16 @@ export class UsersService {
         role: dto.role,
         circuitId,
         congregationId: dto.congregationId,
+        ...(dto.congregationId
+          ? {
+              congregations: {
+                create: {
+                  congregationId: dto.congregationId,
+                  role: dto.role,
+                },
+              },
+            }
+          : {}),
         // Senha definida pelo coordenador (não pelo próprio usuário) → troca obrigatória no 1º acesso.
         mustChangePassword: true,
       },
@@ -166,6 +176,8 @@ export class UsersService {
 
     const passwordHash = dto.password ? await this.hashing.hash(dto.password) : undefined;
     const isPasswordReset = passwordHash !== undefined;
+    const congregationChanged = dto.congregationId !== undefined && dto.congregationId !== existing.congregationId;
+    const shouldRevokeSessions = isPasswordReset || congregationChanged;
 
     const updateUser = this.prisma.client.user.update({
       where: { id },
@@ -176,13 +188,16 @@ export class UsersService {
         ...(passwordHash !== undefined && { passwordHash }),
         ...(dto.role !== undefined && { role: dto.role }),
         ...(dto.congregationId !== undefined && { congregationId: dto.congregationId }),
-        // Reset de senha por admin → força troca no próximo acesso e invalida sessões ativas
-        // (apaga as sessões abaixo para o usuário não renovar tokens com a flag desatualizada).
-        ...(isPasswordReset && { mustChangePassword: true, sessionVersion: { increment: 1 } }),
+        // Reset de senha por admin ou troca de congregação invalida sessões ativas
+        // (evita tokens com flag ou `congregationIds` desatualizados).
+        ...(isPasswordReset && { mustChangePassword: true }),
+        ...(shouldRevokeSessions && { sessionVersion: { increment: 1 } }),
       },
     });
 
-    const updated = isPasswordReset ? await this.updateAndRevokeSessions(updateUser, id) : await updateUser;
+    const updated = shouldRevokeSessions
+      ? await this.updateWithSideEffects(updateUser, existing, dto, isPasswordReset, congregationChanged)
+      : await updateUser;
 
     this.logger.log(`Usuario atualizado — id=${id}`);
 
@@ -197,17 +212,58 @@ export class UsersService {
   }
 
   /**
-   * Grava o usuário e apaga todas as sessões dele na mesma transação, junto com os
-   * erros de senha atual (SUC-125): a senha temporária é a saída do bloqueio da troca.
+   * Grava o usuário e aplica efeitos colaterais na mesma transação: revoga sessões,
+   * limpa tentativas de senha (no reset) e sincroniza `user_congregations` quando a
+   * congregação primária muda (evitando manter acesso indevido à congregação antiga).
    */
-  private async updateAndRevokeSessions<T>(update: Prisma.PrismaPromise<T>, userId: string): Promise<T> {
-    const [updated] = await this.prisma.client.$transaction([
+  private async updateWithSideEffects<T>(
+    update: Prisma.PrismaPromise<T>,
+    existing: User,
+    dto: UpdateUserDto,
+    isPasswordReset: boolean,
+    congregationChanged: boolean,
+  ): Promise<T> {
+    const operations: Prisma.PrismaPromise<unknown>[] = [
       update,
-      this.prisma.client.session.deleteMany({ where: { userId } }),
-      this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId } }),
-    ]);
+      this.prisma.client.session.deleteMany({ where: { userId: existing.id } }),
+    ];
 
-    return updated;
+    if (isPasswordReset) {
+      operations.push(this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId: existing.id } }));
+    }
+
+    if (congregationChanged && existing.congregationId) {
+      operations.push(
+        this.prisma.client.userCongregation.deleteMany({
+          where: { userId: existing.id, congregationId: existing.congregationId },
+        }),
+      );
+    }
+
+    if (congregationChanged && dto.congregationId) {
+      operations.push(
+        this.prisma.client.userCongregation.upsert({
+          where: {
+            userId_congregationId: {
+              userId: existing.id,
+              congregationId: dto.congregationId,
+            },
+          },
+          create: {
+            userId: existing.id,
+            congregationId: dto.congregationId,
+            role: dto.role ?? existing.role,
+          },
+          update: {
+            role: dto.role ?? existing.role,
+          },
+        }),
+      );
+    }
+
+    const [updated] = await this.prisma.client.$transaction(operations);
+
+    return updated as T;
   }
 
   async remove(id: string, caller: JwtPayload): Promise<void> {

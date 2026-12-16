@@ -52,11 +52,7 @@ export class CongregationTeamService {
         select: { id: true, name: true, email: true, phone: true, createdAt: true },
       }),
       this.prisma.client.user.findFirst({
-        where: {
-          congregationId: congregation.id,
-          role: UserRole.CONGREGATION_ASSISTANT,
-          isActive: true,
-        },
+        where: this.activeAssistantWhere(congregation.id),
         select: { id: true, name: true, email: true, phone: true, createdAt: true },
         orderBy: { createdAt: 'asc' },
       }),
@@ -102,11 +98,7 @@ export class CongregationTeamService {
 
       const [existingAssistant, existingInvitation, existingEmail] = await Promise.all([
         tx.user.findFirst({
-          where: {
-            congregationId: congregation.id,
-            role: UserRole.CONGREGATION_ASSISTANT,
-            isActive: true,
-          },
+          where: this.activeAssistantWhere(congregation.id),
           select: { id: true },
         }),
         tx.invitation.findFirst({
@@ -216,11 +208,7 @@ export class CongregationTeamService {
 
       const [existingAssistant, invitation] = await Promise.all([
         tx.user.findFirst({
-          where: {
-            congregationId: congregation.id,
-            role: UserRole.CONGREGATION_ASSISTANT,
-            isActive: true,
-          },
+          where: this.activeAssistantWhere(congregation.id),
           select: { id: true },
         }),
         tx.invitation.findFirst({
@@ -365,16 +353,42 @@ export class CongregationTeamService {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('congregation-assistant'), hashtext(${congregation.id}))`;
 
       const assistant = await tx.user.findFirst({
-        where: {
-          congregationId: congregation.id,
-          role: UserRole.CONGREGATION_ASSISTANT,
-          isActive: true,
-        },
-        select: { id: true },
+        where: this.activeAssistantWhere(congregation.id),
+        select: { id: true, congregationId: true },
       });
 
       if (!assistant) {
         throw new NotFoundException('Nenhum assistente ativo nesta congregação');
+      }
+
+      await tx.userCongregation.deleteMany({
+        where: { userId: assistant.id, congregationId: congregation.id },
+      });
+
+      const remainingLink = await tx.userCongregation.findFirst({
+        where: { userId: assistant.id, congregationId: { not: congregation.id } },
+        select: { congregationId: true },
+      });
+
+      if (remainingLink) {
+        await tx.user.update({
+          where: { id: assistant.id },
+          data: {
+            ...(assistant.congregationId === congregation.id && { congregationId: remainingLink.congregationId }),
+            sessionVersion: { increment: 1 },
+          },
+        });
+
+        await tx.session.deleteMany({ where: { userId: assistant.id } });
+
+        await tx.auditLog.create({
+          data: this.auditLogService.buildCreateData('DELETE', 'UserCongregation', assistant.id, user.sub, {
+            oldValues: { userId: assistant.id, congregationId: congregation.id, role: UserRole.CONGREGATION_ASSISTANT },
+            newValues: null,
+          }),
+        });
+
+        return assistant.id;
       }
 
       const result = await tx.user.updateMany({
@@ -402,6 +416,16 @@ export class CongregationTeamService {
     });
 
     this.logger.log(`Acesso de assistente removido — assistantId=${assistantId} congregationId=${congregation.id}`);
+  }
+
+  private activeAssistantWhere(congregationId: string): Prisma.UserWhereInput {
+    return {
+      isActive: true,
+      OR: [
+        { congregationId, role: UserRole.CONGREGATION_ASSISTANT },
+        { congregations: { some: { congregationId, role: UserRole.CONGREGATION_ASSISTANT } } },
+      ],
+    };
   }
 
   private async deliverAssistantInvitationEmail(

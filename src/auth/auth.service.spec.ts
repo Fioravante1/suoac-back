@@ -130,6 +130,7 @@ describe('AuthService', () => {
     prismaMock.session.deleteMany.mockResolvedValue({ count: 0 });
     prismaMock.session.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.passwordChangeAttempt.findMany.mockResolvedValue([]);
+    prismaMock.userCongregation.findMany.mockResolvedValue([]);
     // Cliente da transação interativa (lock + janela + erro da senha atual), separado do cliente global
     // para provar que essas leituras e escritas acontecem dentro da transação.
     txMock = mockDeep<PrismaClientType>();
@@ -440,10 +441,37 @@ describe('AuthService', () => {
           role: 'CIRCUIT_COORDINATOR',
           circuitId: CIRCUIT_ID,
           congregationId: CONGREGATION_ID,
+          congregationIds: [CONGREGATION_ID],
           mustChangePassword: false,
           sessionVersion: 0,
           sid: expect.any(String) as string,
         },
+        { secret: 'test-jwt-secret', expiresIn: 900 },
+      );
+    });
+
+    it('deve incluir todas as congregações ativas do circuito deduplicadas em congregationIds', async () => {
+      const secondaryCongregationId = 'b1b2b3b4-0000-0000-0000-000000000002';
+      prismaMock.userCongregation.findMany.mockResolvedValue([
+        { congregationId: CONGREGATION_ID },
+        { congregationId: secondaryCongregationId },
+      ] as never);
+      arrangeLogin();
+
+      await service.login({ email: 'joao@example.com', password: 'Senh@123!' });
+
+      expect(prismaMock.userCongregation.findMany).toHaveBeenCalledWith({
+        where: {
+          userId: USER_ID,
+          congregation: { circuitId: CIRCUIT_ID, isActive: true },
+        },
+        select: { congregationId: true },
+      });
+      expect(jwtServiceMock.signAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          congregationId: CONGREGATION_ID,
+          congregationIds: [CONGREGATION_ID, secondaryCongregationId],
+        }),
         { secret: 'test-jwt-secret', expiresIn: 900 },
       );
     });

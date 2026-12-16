@@ -557,12 +557,14 @@ export class AuthService {
     sessionId: string,
     extended: boolean,
   ): Promise<{ accessToken: string; refreshToken: string }> {
+    const congregationIds = await this.loadUserCongregationIds(user.id, user.circuitId, user.congregationId);
     const payload: JwtPayload = {
       sub: user.id,
       email: user.email,
       role: user.role,
       circuitId: user.circuitId,
       congregationId: user.congregationId,
+      ...(congregationIds.length > 0 && { congregationIds }),
       mustChangePassword: user.mustChangePassword,
       sessionVersion: user.sessionVersion,
       sid: sessionId,
@@ -586,6 +588,25 @@ export class AuthService {
     ]);
 
     return { accessToken, refreshToken };
+  }
+
+  private async loadUserCongregationIds(
+    userId: string,
+    circuitId: string,
+    primaryCongregationId: string | null,
+  ): Promise<string[]> {
+    const links = await this.prisma.client.userCongregation.findMany({
+      where: {
+        userId,
+        congregation: { circuitId, isActive: true },
+      },
+      select: { congregationId: true },
+    });
+
+    const linkedIds = links.map((link) => link.congregationId);
+    const ids = new Set<string>(primaryCongregationId ? [primaryCongregationId, ...linkedIds] : linkedIds);
+
+    return Array.from(ids);
   }
 
   /** Única fonte do tempo de vida do refresh: o `exp` do token e o `maxAge` do cookie saem daqui. */
