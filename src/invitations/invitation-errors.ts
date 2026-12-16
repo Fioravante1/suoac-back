@@ -1,4 +1,10 @@
-import { ConflictException, ForbiddenException, GoneException, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  GoneException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { INVITATION_ERROR_CODE } from './invitations.constants';
 import type { ExpiredInvitationDetails } from './interfaces/expired-invitation-details.interface';
 import type { ClosedInvitationState } from './interfaces/invitation-state.type';
@@ -70,6 +76,15 @@ export function invitationEmailAlreadyRegistered(): ConflictException {
     message: 'Já existe uma conta com este e-mail. Entre no sistema com a sua senha.',
     error: 'Conflict',
     code: INVITATION_ERROR_CODE.EMAIL_ALREADY_REGISTERED,
+  });
+}
+
+export function invitationExistingAccountPasswordInvalid(): UnauthorizedException {
+  return new UnauthorizedException({
+    statusCode: 401,
+    message: 'Para vincular sua conta a esta congregação, informe a senha atual da sua conta.',
+    error: 'Unauthorized',
+    code: INVITATION_ERROR_CODE.EXISTING_ACCOUNT_PASSWORD_INVALID,
   });
 }
 
