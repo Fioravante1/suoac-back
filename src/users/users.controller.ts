@@ -17,6 +17,7 @@ import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { CreateUserDto } from './dto/create-user.dto';
+import { UpdateMyProfileDto } from './dto/update-my-profile.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 import type { UserResponse } from './interfaces/user-response.interface';
 import { UsersService } from './users.service';
@@ -43,6 +44,16 @@ export class UsersController {
     @CurrentUser() user: JwtPayload,
   ): Promise<PaginatedResponse<UserResponse>> {
     return this.usersService.findByCircuit(circuitId, user, query.page ?? 1, query.limit ?? 20);
+  }
+
+  @Get('users/me')
+  async findMe(@CurrentUser() user: JwtPayload): Promise<UserResponse> {
+    return this.usersService.findMe(user);
+  }
+
+  @Patch('users/me')
+  async updateMe(@Body() dto: UpdateMyProfileDto, @CurrentUser() user: JwtPayload): Promise<UserResponse> {
+    return this.usersService.updateMe(dto, user);
   }
 
   @Get('users/:id')

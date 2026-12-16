@@ -21,6 +21,7 @@ function buildUserResponse(): UserResponse {
     id: USER_ID,
     name: 'João Silva',
     email: 'joao@example.com',
+    phone: null,
     role: 'CIRCUIT_COORDINATOR',
     isActive: true,
     mustChangePassword: false,

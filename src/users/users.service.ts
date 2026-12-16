@@ -1,13 +1,14 @@
 import { ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { checkCircuitOwnership } from '../common/authorization/circuit-ownership.util';
+import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import { HashingService } from '../common/hashing/hashing.service';
 import { normalizeEmail } from '../common/validators/email.transform';
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import type { Prisma, User } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { CreateUserDto } from './dto/create-user.dto';
+import type { UpdateMyProfileDto } from './dto/update-my-profile.dto';
 import type { UpdateUserDto } from './dto/update-user.dto';
 import type { UserResponse } from './interfaces/user-response.interface';
 
@@ -33,6 +34,7 @@ export class UsersService {
       data: {
         name: dto.name,
         email,
+        phone: dto.phone ?? null,
         passwordHash,
         role: dto.role,
         circuitId,
@@ -51,7 +53,7 @@ export class UsersService {
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: user.id }, 'Falha ao gravar audit log'));
 
-    return this.toUserResponse(user);
+    return this.toUserResponse(user, this.canViewPhone(caller, user.id));
   }
 
   async findByCircuit(
@@ -80,7 +82,7 @@ export class UsersService {
     ]);
 
     return {
-      data: data.map((u) => this.toUserResponse(u)),
+      data: data.map((u) => this.toUserResponse(u, this.canViewPhone(user, u.id))),
       meta: {
         total,
         page,
@@ -102,7 +104,51 @@ export class UsersService {
 
     checkCircuitOwnership(caller, user.circuitId);
 
-    return this.toUserResponse(user);
+    return this.toUserResponse(user, this.canViewPhone(caller, user.id));
+  }
+
+  async findMe(caller: JwtPayload): Promise<UserResponse> {
+    const user = await this.prisma.client.user.findUnique({
+      where: { id: caller.sub },
+    });
+
+    if (!user) {
+      this.logger.warn(`Usuario nao encontrado — id=${caller.sub}`);
+      throw new NotFoundException('Usuario nao encontrado');
+    }
+
+    return this.toUserResponse(user, true);
+  }
+
+  async updateMe(dto: UpdateMyProfileDto, caller: JwtPayload): Promise<UserResponse> {
+    const existing = await this.prisma.client.user.findUnique({
+      where: { id: caller.sub },
+    });
+
+    if (!existing) {
+      this.logger.warn(`Usuario nao encontrado — id=${caller.sub}`);
+      throw new NotFoundException('Usuario nao encontrado');
+    }
+
+    if (dto.phone === undefined) {
+      return this.toUserResponse(existing, true);
+    }
+
+    const updated = await this.prisma.client.user.update({
+      where: { id: caller.sub },
+      data: { phone: dto.phone },
+    });
+
+    this.logger.log(`Perfil atualizado pelo proprio usuario — id=${caller.sub}`);
+
+    void this.auditLogService
+      .log('UPDATE', 'User', caller.sub, caller.sub, {
+        oldValues: { phone: existing.phone },
+        newValues: { phone: updated.phone },
+      })
+      .catch((err: unknown) => this.logger.error({ err, entityId: caller.sub }, 'Falha ao gravar audit log'));
+
+    return this.toUserResponse(updated, true);
   }
 
   async update(id: string, dto: UpdateUserDto, caller: JwtPayload): Promise<UserResponse> {
@@ -126,6 +172,7 @@ export class UsersService {
       data: {
         ...(dto.name !== undefined && { name: dto.name }),
         ...(email !== undefined && { email }),
+        ...(dto.phone !== undefined && { phone: dto.phone }),
         ...(passwordHash !== undefined && { passwordHash }),
         ...(dto.role !== undefined && { role: dto.role }),
         ...(dto.congregationId !== undefined && { congregationId: dto.congregationId }),
@@ -146,7 +193,7 @@ export class UsersService {
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
 
-    return this.toUserResponse(updated);
+    return this.toUserResponse(updated, this.canViewPhone(caller, updated.id));
   }
 
   /**
@@ -185,6 +232,7 @@ export class UsersService {
     id: string;
     name: string;
     email: string;
+    phone: string | null;
     passwordHash: string | null;
     role: string;
     isActive: boolean;
@@ -207,6 +255,7 @@ export class UsersService {
       id: user.id,
       name: user.name,
       email: user.email,
+      phone: user.phone,
       passwordHash: user.passwordHash,
       role: user.role,
       isActive: user.isActive,
@@ -228,7 +277,8 @@ export class UsersService {
       return null;
     }
 
-    return this.toUserResponse(user);
+    // Sem contexto de chamador, omite phone por padrão (fail-closed).
+    return this.toUserResponse(user, false);
   }
 
   // ── Private ────────────────────────────────────────────────────
@@ -288,22 +338,35 @@ export class UsersService {
     return user;
   }
 
-  private toUserResponse(user: {
-    id: string;
-    name: string;
-    email: string;
-    role: string;
-    isActive: boolean;
-    mustChangePassword: boolean;
-    circuitId: string;
-    congregationId: string | null;
-    createdAt: Date;
-    updatedAt: Date;
-  }): UserResponse {
+  /**
+   * Celular é dado pessoal: visível apenas ao próprio usuário e a papéis de circuito
+   * (`CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`) para contato operacional (SUC-62).
+   */
+  private canViewPhone(caller: JwtPayload, targetUserId: string): boolean {
+    return caller.sub === targetUserId || isCircuitRole(caller.role);
+  }
+
+  private toUserResponse(
+    user: {
+      id: string;
+      name: string;
+      email: string;
+      phone: string | null;
+      role: string;
+      isActive: boolean;
+      mustChangePassword: boolean;
+      circuitId: string;
+      congregationId: string | null;
+      createdAt: Date;
+      updatedAt: Date;
+    },
+    includePhone: boolean,
+  ): UserResponse {
     return {
       id: user.id,
       name: user.name,
       email: user.email,
+      phone: includePhone ? user.phone : null,
       role: user.role,
       isActive: user.isActive,
       mustChangePassword: user.mustChangePassword,

@@ -1,6 +1,6 @@
 /**
- * Regra de celular compartilhada entre os DTOs que recebem o telefone de uma
- * pessoa que está se cadastrando (autocadastro do circuito e aceite de convite).
+ * Regra de celular compartilhada entre os DTOs de usuário (autocadastro do circuito,
+ * aceite de convite, cadastro/edição de usuário e atualização do próprio perfil).
  *
  * O que chega é normalizado antes de validado: a máscara `(00) 00000-0000` é
  * apresentação, e o mesmo celular digitado com ou sem ela cai no mesmo valor.
@@ -21,4 +21,21 @@ export function onlyDigits(value: string): string {
 /** Transformer de DTO: normaliza o celular para dígitos; valor que não é texto segue para a validação recusar. */
 export function toPhoneDigits(value: unknown): unknown {
   return typeof value === 'string' ? onlyDigits(value) : value;
+}
+
+/**
+ * Transformer de DTO opcional: `null` ou texto em branco vira `null` (limpa o campo),
+ * `undefined` permanece `undefined` (campo omitido) e texto preenchido vira só dígitos.
+ */
+export function toOptionalPhoneDigits(value: unknown): unknown {
+  if (value === undefined || value === null) {
+    return value;
+  }
+
+  if (typeof value !== 'string') {
+    return value;
+  }
+
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? null : onlyDigits(trimmed);
 }
