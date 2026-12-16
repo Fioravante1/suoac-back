@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import writeXlsxFile, { type CellObject, type Row, type SheetData } from 'write-excel-file/node';
-import type { FinancialSummaryExportData, PaymentsExtractExportData } from '../export/financial-export.interface';
+import type {
+  FinancialSummaryExportData,
+  PaymentsExtractExportData,
+  RefundsSummaryExportData,
+} from '../export/financial-export.interface';
 import type { PassengerListPdfData } from '../pdf/interfaces/passenger-list-pdf.interface';
 import { formatPhone } from '../phone/phone.util';
 
@@ -93,6 +97,55 @@ export class XlsxService {
     const columns = [{ width: 12 }, { width: 32 }, { width: 28 }, { width: 14 }, { width: 40 }];
 
     return writeXlsxFile([...head, ...body, [], totalRow], { sheet: 'Pagamentos', columns }).toBuffer();
+  }
+
+  async generateRefundsSummary(data: RefundsSummaryExportData): Promise<Buffer> {
+    const rows: SheetData = [
+      [this.titleCell(`${data.eventTitle} — Devoluções`)],
+      [this.mutedCell(`Gerado por ${data.generatedByName} em ${this.formatDateTimeBR(data.generatedAt)}`)],
+      [],
+      [this.labelCell('Passageiros afetados'), this.numberCell(data.totals.affectedPassengers)],
+      [this.labelCell('Total a devolver'), this.moneyCell(data.totals.totalReceived)],
+      [this.labelCell('Já devolvido'), this.moneyCell(data.totals.totalRefunded)],
+      [this.labelCell('Saldo pendente'), this.moneyCell(data.totals.totalPending)],
+      [
+        this.labelCell('Congregações quitadas'),
+        this.textCell(`${data.totals.settledCongregations}/${data.totals.totalCongregations}`),
+      ],
+      [],
+      [
+        this.headerCell('Congregação'),
+        this.headerCell('Passageiros'),
+        this.headerCell('Recebido'),
+        this.headerCell('Devolvido'),
+        this.headerCell('Pendente'),
+        this.headerCell('Progresso'),
+        this.headerCell('Situação'),
+      ],
+      ...data.congregations.map(
+        (c): Row => [
+          this.textCell(c.congregationName),
+          this.numberCell(c.totalPassengers),
+          this.moneyCell(c.totalReceived),
+          this.moneyCell(c.totalRefunded),
+          this.moneyCell(c.pendingAmount),
+          this.textCell(`${c.refundedPercentage}%`),
+          this.textCell(c.statusLabel),
+        ],
+      ),
+    ];
+
+    const columns = [
+      { width: 36 },
+      { width: 14 },
+      { width: 14 },
+      { width: 14 },
+      { width: 14 },
+      { width: 12 },
+      { width: 16 },
+    ];
+
+    return writeXlsxFile(rows, { sheet: 'Devoluções', columns }).toBuffer();
   }
 
   /**

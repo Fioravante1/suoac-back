@@ -28,6 +28,7 @@ import { InvitationsModule } from './invitations/invitations.module';
 import { PassengersModule } from './passengers/passengers.module';
 import { PaymentsModule } from './payments/payments.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { RefundsModule } from './refunds/refunds.module';
 import { UsersModule } from './users/users.module';
 
 @Module({
@@ -58,6 +59,7 @@ import { UsersModule } from './users/users.module';
     InvitationsModule,
     PassengersModule,
     PaymentsModule,
+    RefundsModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
