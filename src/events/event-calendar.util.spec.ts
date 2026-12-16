@@ -1,4 +1,9 @@
-import { endOfDayInEventTimezone, notEndedEventWhere, startOfTodayInEventTimezone } from './event-calendar.util';
+import {
+  endOfDayInEventTimezone,
+  notEndedEventWhere,
+  startOfTodayInEventTimezone,
+  subtractCalendarYears,
+} from './event-calendar.util';
 
 describe('endOfDayInEventTimezone', () => {
   it('deve devolver o último milissegundo do dia em São Paulo', () => {
@@ -42,5 +47,19 @@ describe('notEndedEventWhere', () => {
     const todayStart = new Date('2026-08-27T00:00:00.000Z');
 
     expect(notEndedEventWhere(todayStart)).toEqual({ eventDays: { some: { date: { gte: todayStart } } } });
+  });
+});
+
+describe('subtractCalendarYears', () => {
+  it('deve subtrair anos de calendário preservando horário UTC', () => {
+    expect(subtractCalendarYears(new Date('2026-12-16T15:30:00.000Z'), 2)).toEqual(
+      new Date('2024-12-16T15:30:00.000Z'),
+    );
+  });
+
+  it('deve ajustar 29 de fevereiro para 28 quando o ano de destino não é bissexto', () => {
+    expect(subtractCalendarYears(new Date('2028-02-29T00:00:00.000Z'), 2)).toEqual(
+      new Date('2026-02-28T00:00:00.000Z'),
+    );
   });
 });
