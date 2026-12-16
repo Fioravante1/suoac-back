@@ -54,6 +54,33 @@ export interface PaymentsExtractExportData {
   totalReceived: string; // "NN.NN"
 }
 
+export interface RefundsExportCongregationRow {
+  congregationName: string;
+  totalPassengers: number;
+  totalReceived: string;
+  totalRefunded: string;
+  pendingAmount: string;
+  refundedPercentage: number;
+  statusLabel: string;
+}
+
+export interface RefundsSummaryExportData {
+  eventTitle: string;
+  generatedAt: Date;
+  generatedByName: string;
+  totals: {
+    affectedPassengers: number;
+    paidPassengers: number;
+    totalReceived: string;
+    totalRefunded: string;
+    totalPending: string;
+    refundedPercentage: number;
+    totalCongregations: number;
+    settledCongregations: number;
+  };
+  congregations: RefundsExportCongregationRow[];
+}
+
 /** Resultado padrão de uma exportação binária (consumido pelos controllers `@Res()`). */
 export interface ExportFileResult {
   buffer: Buffer;

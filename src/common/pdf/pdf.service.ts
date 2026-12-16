@@ -32,7 +32,11 @@ import type {
   PassengerListPdfData,
   PassengerListVariant,
 } from './interfaces/passenger-list-pdf.interface';
-import type { FinancialSummaryExportData, PaymentsExtractExportData } from '../export/financial-export.interface';
+import type {
+  FinancialSummaryExportData,
+  PaymentsExtractExportData,
+  RefundsSummaryExportData,
+} from '../export/financial-export.interface';
 
 /** Posição de um campo de formulário (widget annotation) numa página. */
 interface FieldPosition {
@@ -106,6 +110,11 @@ export class PdfService {
   /** Extrato consolidado de pagamentos do evento em PDF. */
   async generatePaymentsExtractPdf(data: PaymentsExtractExportData): Promise<Buffer> {
     return this.renderToBuffer(this.buildPaymentsExtractDoc(data));
+  }
+
+  /** Lista consolidada de devoluções por congregação de evento cancelado em PDF. */
+  async generateRefundsSummaryPdf(data: RefundsSummaryExportData): Promise<Buffer> {
+    return this.renderToBuffer(this.buildRefundsSummaryDoc(data));
   }
 
   /**
@@ -536,6 +545,62 @@ export class PdfService {
       { eventTitle: data.eventTitle, subtitle: 'Extrato de Pagamentos', congregationName: data.congregationName },
       data,
       content,
+    );
+  }
+
+  private buildRefundsSummaryDoc(data: RefundsSummaryExportData): TDocumentDefinitions {
+    const money = (v: string): string => `R$ ${formatMoneyPtBR(v)}`;
+    const t = data.totals;
+
+    const totalsBlock: Content = {
+      table: {
+        widths: ['auto', 'auto'],
+        body: [
+          ['Passageiros afetados', { text: String(t.affectedPassengers), alignment: 'right' }],
+          ['Total a devolver', { text: money(t.totalReceived), alignment: 'right' }],
+          ['Já devolvido', { text: `${money(t.totalRefunded)} (${t.refundedPercentage}%)`, alignment: 'right' }],
+          ['Saldo pendente', { text: money(t.totalPending), alignment: 'right' }],
+          ['Congregações quitadas', { text: `${t.settledCongregations}/${t.totalCongregations}`, alignment: 'right' }],
+        ],
+      },
+      layout: 'noBorders',
+      margin: [0, 0, 0, 12],
+    };
+
+    const headerRow: TableCell[] = [
+      { text: 'Congregação', style: 'tableHeader' },
+      { text: 'Passag.', style: 'tableHeader', alignment: 'center' },
+      { text: 'Recebido', style: 'tableHeader', alignment: 'right' },
+      { text: 'Devolvido', style: 'tableHeader', alignment: 'right' },
+      { text: 'Pendente', style: 'tableHeader', alignment: 'right' },
+      { text: 'Situação', style: 'tableHeader', alignment: 'center' },
+    ];
+
+    const bodyRows: TableCell[][] = data.congregations.map((c) => [
+      c.congregationName,
+      { text: String(c.totalPassengers), alignment: 'center' },
+      { text: money(c.totalReceived), alignment: 'right' },
+      { text: money(c.totalRefunded), alignment: 'right' },
+      { text: money(c.pendingAmount), alignment: 'right' },
+      { text: `${c.statusLabel} (${c.refundedPercentage}%)`, alignment: 'center' },
+    ]);
+
+    const table: Content =
+      data.congregations.length === 0
+        ? { text: 'Nenhuma congregação com pagamentos a devolver.', style: 'emptyState' }
+        : {
+            table: {
+              headerRows: 1,
+              widths: ['*', 'auto', 'auto', 'auto', 'auto', 'auto'],
+              body: [headerRow, ...bodyRows],
+            },
+            layout: this.financialTableLayout(),
+          };
+
+    return this.buildFinancialDocShell(
+      { eventTitle: data.eventTitle, subtitle: 'Controle de Devoluções', congregationName: null },
+      data,
+      [totalsBlock, table],
     );
   }
 
