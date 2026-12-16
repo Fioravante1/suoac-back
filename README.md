@@ -227,7 +227,9 @@ build da imagem.
 - `PASSWORD_PEPPER`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ENCRYPTION_KEY`, `RG_HASH_KEY` — secrets (gerar valores únicos por environment). `RG_HASH_KEY` (32 bytes, 64 hex) é a chave do HMAC-SHA256 do índice de busca do RG (`passengers.rg_hash`); precisa ser diferente da `ENCRYPTION_KEY`, e o boot falha se faltar ou se for igual a ela. Trocá-la deixa os registros com o HMAC da chave antiga invisíveis até o recálculo (`scripts/rehash-rg-hmac.ts`) e traz de volta o risco de duplicado; exige uma transição que aceite as duas chaves ou parar as escritas até o recálculo (ver a seção do índice do RG abaixo)
 - `LOG_LEVEL` — nível de log (recomendado: `info` para ambos)
 - `ALLOWED_ORIGINS` — origens CORS (comma-separated, ex: `https://suoac.example.com`)
-- `RATE_LIMIT_MAX` — requests por minuto por IP (default: `100`)
+- `RATE_LIMIT_MAX` — requests por minuto por visitante nas rotas em geral (default: `100`)
+- `AUTH_RATE_LIMIT_MAX` — requests por minuto por visitante em `/auth/login` e `/auth/refresh` (default: `10`)
+- `BFF_SECRET` — segredo compartilhado (≥ 32 chars, único por ambiente) com o `suoac-front` na Vercel para autenticar `X-Client-IP` no rate limit (SUC-47). Opcional quando ausente (fallback para `request.ip`); falha no boot se definido com menos de 32 caracteres
 - `FRONTEND_URL` — base dos links enviados por e-mail (obrigatória). Produção: `https://suoac.com`; staging: `https://staging.suoac.com`. O link de recuperação é `${FRONTEND_URL}/reset-password?token=...`
 - `RESEND_API_KEY`, `EMAIL_FROM` — credenciais do Resend (obrigatórias fora de dev/test). Uma chave por ambiente, para poder revogar staging sem derrubar produção. Remetente do projeto: `SUOAC <nao-responda@mail.suoac.com>`
 - `PASSWORD_RESET_MAX_PER_HOUR` — solicitações de recuperação de senha por hora, por e-mail (default: `3`)
@@ -257,7 +259,10 @@ O backend implementa múltiplas camadas de segurança para produção:
 
 - **CORS**: Origens controladas via `ALLOWED_ORIGINS`. Em dev, aceita `localhost` com qualquer porta. Em staging/prod, fail-closed (sem origins configuradas = nenhuma permitida).
 - **Helmet**: Security headers (X-Content-Type-Options, X-Frame-Options, etc.) habilitados em todos os ambientes. CSP habilitado apenas em produção (desabilitado em dev/staging para permitir Swagger UI).
-- **Rate Limiting**: Limite de requests por IP/minuto via `RATE_LIMIT_MAX` (default: 100). `trustProxy: true` para funcionar atrás de reverse proxy (o Traefik do Coolify). A porta da API **não** é publicada no host: só o Traefik a alcança, então um cliente não consegue forjar o `X-Forwarded-For`. **Ressalva conhecida:** o frontend é um BFF e chama a API pelo próprio servidor, então todo o tráfego vindo dele compartilha um único IP — e, portanto, um único balde. Rastreado no card SUC-47.
+- **Rate Limiting (SUC-47)**: dois limiters em memória (`@fastify/rate-limit`) com o mesmo `keyGenerator` (`src/common/rate-limit/rate-limit-key.util.ts`):
+  - **Global**: `RATE_LIMIT_MAX` (default `100` req/min por visitante — confortável para uso intenso de dashboard/listagens, ~5–15 req/min típicos, sem abrir margem para abuso).
+  - **Autenticação (`/auth/login` e `/auth/refresh`)**: `AUTH_RATE_LIMIT_MAX` (default `10` req/min por visitante — anti brute-force/credential stuffing). Recuperação de senha, autocadastro e troca de senha usam limites persistentes próprios por e-mail/usuário.
+  - **Chave de rate limit atrás do BFF**: o `suoac-front` (Vercel) envia `X-BFF-Secret` (igual a `BFF_SECRET`) e `X-Client-IP` (IP do visitante). A API compara o segredo em tempo constante (`crypto.timingSafeEqual`) e valida o IP com `net.isIP`: quando válidos, a chave é `bff:<ip>`; em qualquer outro caso (chamada direta sem segredo, segredo inválido, `BFF_SECRET` não configurado ou IP malformado), `X-Client-IP` é ignorado e a chave cai em `ip:<request.ip>`. Com `trustProxy: true` e a porta da API acessível apenas via Traefik do Coolify, clientes externos não conseguem forjar nem `X-Forwarded-For` nem `X-Client-IP`.
 - **Filtro Global de Exceções**: Erros do Prisma (P2002, P2003, P2025) mapeados para HTTP status codes adequados. Stacktraces nunca expostos ao client.
 
 ### Recuperação de senha
