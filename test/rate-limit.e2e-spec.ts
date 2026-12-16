@@ -4,6 +4,13 @@ import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fa
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter';
+import {
+  BFF_SECRET_HEADER,
+  CLIENT_IP_HEADER,
+  buildRateLimitKeyGenerator,
+} from '../src/common/rate-limit/rate-limit-key.util';
+
+const BFF_SECRET = 'segredo-compartilhado-bff-para-teste-e2e-0001';
 
 @Controller('limitado')
 class LimitedController {
@@ -21,7 +28,11 @@ describe('Limite de requisições do @fastify/rate-limit (e2e)', () => {
 
     app = moduleFixture.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
     // Mesmo registro do main.ts, com teto 1 para a segunda requisição já estourar.
-    await app.register(rateLimit, { max: 1, timeWindow: '1 minute' });
+    await app.register(rateLimit, {
+      max: 1,
+      timeWindow: '1 minute',
+      keyGenerator: buildRateLimitKeyGenerator(BFF_SECRET),
+    });
     app.useGlobalFilters(new AllExceptionsFilter());
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
@@ -42,5 +53,48 @@ describe('Limite de requisições do @fastify/rate-limit (e2e)', () => {
       error: 'Too Many Requests',
     });
     expect(response.headers['retry-after']).toBeDefined();
+  });
+
+  it('separa os baldes de dois usuários distintos atrás do BFF autenticado', async () => {
+    await request(app.getHttpServer())
+      .get('/limitado')
+      .set(BFF_SECRET_HEADER, BFF_SECRET)
+      .set(CLIENT_IP_HEADER, '198.51.100.1')
+      .expect(200);
+
+    // Segundo usuário atrás do mesmo BFF tem balde próprio e passa.
+    await request(app.getHttpServer())
+      .get('/limitado')
+      .set(BFF_SECRET_HEADER, BFF_SECRET)
+      .set(CLIENT_IP_HEADER, '198.51.100.2')
+      .expect(200);
+
+    // Repetir o primeiro usuário estoura apenas o balde dele.
+    await request(app.getHttpServer())
+      .get('/limitado')
+      .set(BFF_SECRET_HEADER, BFF_SECRET)
+      .set(CLIENT_IP_HEADER, '198.51.100.1')
+      .expect(429);
+  });
+
+  it('ignora X-Client-IP quando o cliente não apresenta X-BFF-Secret válido', async () => {
+    await request(app.getHttpServer()).get('/limitado').set(CLIENT_IP_HEADER, '198.51.100.10').expect(200);
+
+    // Mesmo trocando X-Client-IP, sem segredo válido cai no mesmo balde de request.ip.
+    await request(app.getHttpServer()).get('/limitado').set(CLIENT_IP_HEADER, '198.51.100.11').expect(429);
+  });
+
+  it('ignora X-Client-IP quando X-BFF-Secret é inválido', async () => {
+    await request(app.getHttpServer())
+      .get('/limitado')
+      .set(BFF_SECRET_HEADER, 'segredo-falso')
+      .set(CLIENT_IP_HEADER, '198.51.100.20')
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .get('/limitado')
+      .set(BFF_SECRET_HEADER, 'segredo-falso')
+      .set(CLIENT_IP_HEADER, '198.51.100.21')
+      .expect(429);
   });
 });

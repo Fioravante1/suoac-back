@@ -113,4 +113,12 @@ describe('validateEnv', () => {
     };
     expect(validateEnv(config)).toBe(config);
   });
+
+  it('deve aceitar BFF_SECRET ausente ou com 32+ caracteres e recusar valor curto', () => {
+    expect(validateEnv(validConfig())).toBeDefined();
+    expect(validateEnv({ ...validConfig(), BFF_SECRET: 'd'.repeat(32) })).toBeDefined();
+    expect(() => validateEnv({ ...validConfig(), BFF_SECRET: 'd'.repeat(31) })).toThrow(
+      'BFF_SECRET deve ter no mínimo 32 caracteres',
+    );
+  });
 });
