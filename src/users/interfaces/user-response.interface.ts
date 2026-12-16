@@ -7,6 +7,8 @@ export interface UserResponse {
   id: string;
   name: string;
   email: string;
+  /** Celular em dígitos (DDD + 8/9 dígitos). Visível ao próprio usuário e a papéis de circuito (SUC-62). */
+  phone: string | null;
   role: string;
   isActive: boolean;
   mustChangePassword: boolean;

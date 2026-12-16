@@ -1,4 +1,10 @@
-import { PHONE_DIGITS_MESSAGE, PHONE_DIGITS_REGEX, onlyDigits, toPhoneDigits } from './phone.constants';
+import {
+  PHONE_DIGITS_MESSAGE,
+  PHONE_DIGITS_REGEX,
+  onlyDigits,
+  toOptionalPhoneDigits,
+  toPhoneDigits,
+} from './phone.constants';
 
 describe('toPhoneDigits', () => {
   it.each([
@@ -43,5 +49,22 @@ describe('PHONE_DIGITS_REGEX', () => {
 
   it('deve ter a mensagem que os fluxos já mostravam', () => {
     expect(PHONE_DIGITS_MESSAGE).toBe('O celular deve ter DDD e 8 ou 9 dígitos');
+  });
+});
+
+describe('toOptionalPhoneDigits', () => {
+  it.each([
+    [undefined, undefined],
+    [null, null],
+    ['', null],
+    ['   ', null],
+    ['(11) 98765-4321', '11987654321'],
+    ['---', ''],
+  ])('deve transformar %j em %j', (input, expected) => {
+    expect(toOptionalPhoneDigits(input)).toBe(expected);
+  });
+
+  it.each([[11987654321], [{}], [['11']]])('deve manter %j sem mexer para a validação recusar', (input) => {
+    expect(toOptionalPhoneDigits(input)).toBe(input);
   });
 });

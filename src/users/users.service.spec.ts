@@ -118,6 +118,7 @@ function buildUserResponse(overrides: Partial<UserResponse> = {}): UserResponse 
     id: overrides.id ?? USER_ID,
     name: overrides.name ?? 'João Silva',
     email: overrides.email ?? 'joao@example.com',
+    phone: overrides.phone ?? null,
     role: overrides.role ?? 'CIRCUIT_COORDINATOR',
     isActive: overrides.isActive ?? true,
     mustChangePassword: overrides.mustChangePassword ?? false,
@@ -189,6 +190,7 @@ describe('UsersService', () => {
         data: {
           name: baseDto.name,
           email: baseDto.email,
+          phone: null,
           passwordHash: FAKE_HASH,
           role: baseDto.role,
           circuitId: CIRCUIT_ID,
@@ -569,6 +571,153 @@ describe('UsersService', () => {
       const result = await service.findByEmail('naoexiste@example.com');
 
       expect(result).toBeNull();
+    });
+  });
+
+  describe('visibilidade de phone e perfil próprio (SUC-62)', () => {
+    it('deve ocultar phone de terceiros em findOne quando o chamador tem papel de congregação', async () => {
+      const otherId = 'u9u9u9u9-0000-0000-0000-000000000099';
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ id: otherId, phone: '11987654321' }));
+
+      const result = await service.findOne(
+        otherId,
+        buildCaller({ sub: USER_ID, role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID }),
+      );
+
+      expect(result.phone).toBeNull();
+    });
+
+    it('deve exibir o próprio phone em findOne para papel de congregação consultando a si mesmo', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ id: USER_ID, phone: '11987654321' }));
+
+      const result = await service.findOne(
+        USER_ID,
+        buildCaller({ sub: USER_ID, role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID }),
+      );
+
+      expect(result.phone).toBe('11987654321');
+    });
+
+    it('deve exibir phone de terceiros em findOne quando o chamador tem papel de circuito', async () => {
+      const otherId = 'u9u9u9u9-0000-0000-0000-000000000099';
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ id: otherId, phone: '11987654321' }));
+
+      const result = await service.findOne(otherId, buildCaller({ sub: USER_ID, role: 'CIRCUIT_ASSISTANT' }));
+
+      expect(result.phone).toBe('11987654321');
+    });
+
+    it('deve filtrar phone de terceiros em findByCircuit para papel de congregação', async () => {
+      const otherId = 'u9u9u9u9-0000-0000-0000-000000000099';
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.user.findMany.mockResolvedValue([
+        buildUserRaw({ id: USER_ID, phone: '11911112222' }),
+        buildUserRaw({ id: otherId, phone: '11933334444' }),
+      ]);
+      prismaMock.user.count.mockResolvedValue(2);
+
+      const result = await service.findByCircuit(
+        CIRCUIT_ID,
+        buildCaller({ sub: USER_ID, role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID }),
+        1,
+        20,
+      );
+
+      expect(result.data.map((u) => [u.id, u.phone])).toEqual([
+        [USER_ID, '11911112222'],
+        [otherId, null],
+      ]);
+    });
+
+    it('deve retornar o próprio phone em findMe', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ phone: '11911112222' }));
+      const caller = buildCaller({ role: 'CONGREGATION_ASSISTANT', congregationId: CONGREGATION_ID });
+
+      const me = await service.findMe(caller);
+
+      expect(me.phone).toBe('11911112222');
+    });
+
+    it('deve lançar NotFoundException em findMe quando o usuário não existe', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(null);
+
+      await expect(service.findMe(buildCaller())).rejects.toThrow(NotFoundException);
+    });
+
+    it('deve atualizar phone em updateMe', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ phone: '11911112222' }));
+      prismaMock.user.update.mockResolvedValue(buildUserRaw({ phone: '19998887766' }));
+      const caller = buildCaller({ role: 'CONGREGATION_ASSISTANT', congregationId: CONGREGATION_ID });
+
+      const updated = await service.updateMe({ phone: '19998887766' }, caller);
+
+      expect(updated.phone).toBe('19998887766');
+      expect(prismaMock.user.update).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        data: { phone: '19998887766' },
+      });
+    });
+
+    it('deve limpar phone em updateMe quando recebe null', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ phone: '11911112222' }));
+      prismaMock.user.update.mockResolvedValue(buildUserRaw({ phone: null }));
+
+      const updated = await service.updateMe({ phone: null }, buildCaller());
+
+      expect(updated.phone).toBeNull();
+      expect(prismaMock.user.update).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        data: { phone: null },
+      });
+    });
+
+    it('deve lançar NotFoundException em updateMe quando o usuário não existe', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(null);
+
+      await expect(service.updateMe({ phone: '19998887766' }, buildCaller())).rejects.toThrow(NotFoundException);
+    });
+
+    it('não deve gravar no banco em updateMe quando phone é omitido', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ phone: '11911112222' }));
+      const caller = buildCaller({ role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID });
+
+      const result = await service.updateMe({}, caller);
+
+      expect(result.phone).toBe('11911112222');
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+    });
+
+    it('deve gravar phone em create e alterar/limpar em update', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.congregation.findUnique.mockResolvedValue(buildCongregation());
+      prismaMock.user.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(buildUserRaw({ phone: '11987654321' }));
+      prismaMock.user.create.mockResolvedValue(buildUserRaw({ phone: '11987654321' }));
+      prismaMock.user.update.mockResolvedValue(buildUserRaw({ phone: null }));
+
+      const created = await service.create(
+        CIRCUIT_ID,
+        {
+          name: 'João Silva',
+          email: 'joao@example.com',
+          password: 'Password@123',
+          role: 'CIRCUIT_COORDINATOR',
+          congregationId: CONGREGATION_ID,
+          phone: '11987654321',
+        },
+        buildCaller(),
+      );
+      expect(created.phone).toBe('11987654321');
+
+      const updated = await service.update(USER_ID, { phone: null }, buildCaller());
+      expect(updated.phone).toBeNull();
+      expect(prismaMock.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: USER_ID },
+          data: { phone: null },
+        }),
+      );
     });
   });
 });

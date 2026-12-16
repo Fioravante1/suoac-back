@@ -601,6 +601,7 @@ export class AuthService {
     id: string;
     name: string;
     email: string;
+    phone: string | null;
     role: string;
     isActive: boolean;
     mustChangePassword: boolean;
@@ -613,6 +614,7 @@ export class AuthService {
       id: user.id,
       name: user.name,
       email: user.email,
+      phone: user.phone,
       role: user.role,
       isActive: user.isActive,
       mustChangePassword: user.mustChangePassword,

@@ -27,6 +27,7 @@ const NOW = new Date('2026-12-01T15:00:00.000Z');
 function buildUserForAuth(
   overrides: Partial<{
     id: string;
+    phone: string | null;
     passwordHash: string | null;
     isActive: boolean;
     mustChangePassword: boolean;
@@ -36,6 +37,7 @@ function buildUserForAuth(
   id: string;
   name: string;
   email: string;
+  phone: string | null;
   passwordHash: string | null;
   role: string;
   isActive: boolean;
@@ -50,6 +52,7 @@ function buildUserForAuth(
     id: overrides.id ?? USER_ID,
     name: 'João Silva',
     email: 'joao@example.com',
+    phone: overrides.phone ?? null,
     passwordHash: overrides.passwordHash ?? FAKE_HASH,
     role: 'CIRCUIT_COORDINATOR',
     isActive: overrides.isActive ?? true,
