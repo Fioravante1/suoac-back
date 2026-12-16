@@ -120,6 +120,7 @@ model Congregation {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   users                   User[]
+  userCongregations       UserCongregation[]
   passengers              Passenger[]
   eventPassengers         EventPassenger[]
   congregationEventStatus CongregationEventStatus[]
@@ -170,6 +171,7 @@ model User {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   accounts               Account[]
+  congregations          UserCongregation[]
   cancelledEvents        Event[]                   @relation("EventCancelledBy")
   createdEvents          Event[]                   @relation("EventCreatedBy")
   registeredPassengers   EventPassenger[]          @relation("RegisteredBy")
@@ -186,6 +188,27 @@ model User {
   @@index([circuitId])
   @@index([congregationId])
   @@map("users")
+}
+
+/// Vínculo N:N entre usuário e congregações (SUC-66). Permite que um usuário
+/// existente seja vinculado a outra congregação do mesmo circuito sem perder o
+/// acesso à congregação anterior. `User.congregationId` permanece como a
+/// congregação primária para retrocompatibilidade em rolling update.
+model UserCongregation {
+  id String @id @default(uuid()) @db.Uuid
+
+  userId String @map("user_id") @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  congregationId String       @map("congregation_id") @db.Uuid
+  congregation   Congregation @relation(fields: [congregationId], references: [id], onDelete: Cascade)
+
+  role      UserRole
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([userId, congregationId])
+  @@index([congregationId])
+  @@map("user_congregations")
 }
 
 /// Uma sessão por dispositivo (SUC-77). O refresh token carrega o `id` como `sid`,
