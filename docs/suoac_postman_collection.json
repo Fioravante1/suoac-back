@@ -2210,6 +2210,127 @@
       ]
     },
     {
+      "name": "Congregation Team",
+      "item": [
+        {
+          "name": "Get Congregation Team",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team"
+              ]
+            },
+            "description": "Consulta a equipe da própria congregação (coordenador, assistente ativo e convite pendente). Restrito a CONGREGATION_COORDINATOR."
+          },
+          "response": []
+        },
+        {
+          "name": "Promote Assistant",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Paulo Lima\",\n  \"email\": \"paulo.lima@email.com\",\n  \"phone\": \"(19) 99812-3344\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team/assistant",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team",
+                "assistant"
+              ]
+            },
+            "description": "Envia convite de acesso para promover um assistente na própria congregação (limite de 1 assistente ativo ou convite pendente)."
+          },
+          "response": []
+        },
+        {
+          "name": "Resend Assistant Invitation",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team/assistant/invitation/resend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team",
+                "assistant",
+                "invitation",
+                "resend"
+              ]
+            },
+            "description": "Reenvia o convite pendente de assistente com novo token e validade."
+          },
+          "response": []
+        },
+        {
+          "name": "Revoke Assistant Invitation",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team/assistant/invitation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team",
+                "assistant",
+                "invitation"
+              ]
+            },
+            "description": "Cancela/revoga o convite pendente de assistente."
+          },
+          "response": []
+        },
+        {
+          "name": "Remove Assistant Access",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team/assistant",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team",
+                "assistant"
+              ]
+            },
+            "description": "Desativa o assistente ativo da própria congregação e derruba suas sessões."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
       "name": "Refunds",
       "item": [
         {
