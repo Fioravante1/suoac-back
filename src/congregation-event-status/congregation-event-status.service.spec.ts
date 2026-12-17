@@ -234,6 +234,7 @@ describe('CongregationEventStatusService', () => {
 
     it('deve lançar UnprocessableEntityException quando evento não está OPEN', async () => {
       prismaMock.event.findUnique.mockResolvedValue(buildEvent({ status: 'CLOSED' }) as never);
+      prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
 
       await expect(
         service.updateStatus(EVENT_ID, CONGREGATION_ID, buildUser(), { status: 'FINALIZED' }),
@@ -370,6 +371,49 @@ describe('CongregationEventStatusService', () => {
       prismaMock.congregation.findFirst.mockResolvedValue(null);
 
       await expect(service.findOne(EVENT_ID, CONGREGATION_ID, buildUser())).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('participação de congregações (SUC-102)', () => {
+    it('filtra findByEvent apenas para as congregações participantes quando allCongregations é false', async () => {
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildEvent(),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: CONGREGATION_ID }],
+      } as never);
+      prismaMock.congregation.findMany.mockResolvedValue([buildCongregation()] as never);
+      prismaMock.congregationEventStatus.findMany.mockResolvedValue([]);
+
+      await service.findByEvent(EVENT_ID, buildUser());
+
+      expect(prismaMock.congregation.findMany).toHaveBeenCalledWith({
+        where: { circuitId: CIRCUIT_ID, isActive: true, id: { in: [CONGREGATION_ID] } },
+        orderBy: { name: 'asc' },
+      });
+    });
+
+    it('bloqueia findOne com 403 quando a congregação existe mas não participa do evento', async () => {
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildEvent(),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: 'outra-congregacao' }],
+      } as never);
+      prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
+
+      await expect(service.findOne(EVENT_ID, CONGREGATION_ID, buildUser())).rejects.toThrow(ForbiddenException);
+    });
+
+    it('bloqueia updateStatus com 403 quando a congregação não participa do evento', async () => {
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildEvent(),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: 'outra-congregacao' }],
+      } as never);
+      prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
+
+      await expect(
+        service.updateStatus(EVENT_ID, CONGREGATION_ID, buildUser(), { status: 'FINALIZED' }),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });

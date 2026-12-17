@@ -33,6 +33,7 @@ import { formatPhone } from '../common/phone/phone.util';
 import { CongregationEventStatusService } from '../congregation-event-status/congregation-event-status.service';
 import type { Prisma } from '../generated/prisma/client';
 import { EventDayStatus, EventStatus, EventType, PaymentStatus } from '../generated/prisma/enums';
+import { assertCongregationParticipates, EVENT_PARTICIPATING_CONGREGATIONS } from '../events/event-participation.util';
 import { composeEventTitle } from '../events/event-type.util';
 import { PassengersService } from '../passengers/passengers.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -87,7 +88,7 @@ export class EventPassengersService {
 
     const event = await this.prisma.client.event.findUnique({
       where: { id: eventId },
-      include: { eventDays: true },
+      include: { eventDays: true, ...EVENT_PARTICIPATING_CONGREGATIONS },
     });
 
     if (!event) {
@@ -104,6 +105,7 @@ export class EventPassengersService {
     if (dto.passengerId) {
       resolved = await this.resolveExistingPassenger(dto.passengerId, user);
       checkCongregationPermission(user, resolved.congregationId, 'passageiros');
+      assertCongregationParticipates(event, resolved.congregationId);
       await this.congregationEventStatusService.ensureNotFinalized(
         eventId,
         resolved.congregationId,
@@ -112,6 +114,7 @@ export class EventPassengersService {
       );
     } else {
       const congregationId = this.resolveInlineCongregation(user, dto.congregationId);
+      assertCongregationParticipates(event, congregationId);
       await this.congregationEventStatusService.ensureNotFinalized(eventId, congregationId, user, 'inscrições');
       resolved = await this.resolveInlinePassenger(user, congregationId, dto);
     }
@@ -202,7 +205,10 @@ export class EventPassengersService {
     user: JwtPayload,
     query: EventPassengerQueryDto,
   ): Promise<PaginatedPassengerResponse> {
-    const event = await this.prisma.client.event.findUnique({ where: { id: eventId } });
+    const event = await this.prisma.client.event.findUnique({
+      where: { id: eventId },
+      include: EVENT_PARTICIPATING_CONGREGATIONS,
+    });
 
     if (!event) {
       this.logger.warn(`Evento não encontrado — id=${eventId}`);
@@ -220,6 +226,10 @@ export class EventPassengersService {
     // Escopo de congregação: roles de congregação ficam restritas à própria; roles de circuito
     // podem filtrar por uma congregação do circuito (validada). Reusa o mesmo helper do export.
     const congregationScope = await resolveCongregationScope(this.prisma, user, event.circuitId, query.congregationId);
+
+    if (congregationScope) {
+      assertCongregationParticipates(event, congregationScope);
+    }
 
     // Valida que os dias informados pertencem ao evento (422 caso contrário).
     const eventDayIds =
@@ -324,7 +334,7 @@ export class EventPassengersService {
   }> {
     const event = await this.prisma.client.event.findUnique({
       where: { id: eventId },
-      include: { circuit: true, eventDays: { orderBy: { dayNumber: 'asc' } } },
+      include: { circuit: true, eventDays: { orderBy: { dayNumber: 'asc' } }, ...EVENT_PARTICIPATING_CONGREGATIONS },
     });
 
     if (!event) {
@@ -354,6 +364,10 @@ export class EventPassengersService {
       event.circuitId,
       dto.congregationId,
     );
+
+    if (effectiveCongregationId) {
+      assertCongregationParticipates(event, effectiveCongregationId);
+    }
 
     const where: Prisma.EventPassengerWhereInput = {
       eventId,
@@ -563,7 +577,7 @@ export class EventPassengersService {
     const ep = await this.prisma.client.eventPassenger.findUnique({
       where: { id },
       include: {
-        event: { include: { eventDays: true } },
+        event: { include: { eventDays: true, ...EVENT_PARTICIPATING_CONGREGATIONS } },
         passenger: true,
       },
     });
@@ -574,8 +588,9 @@ export class EventPassengersService {
     }
 
     checkCircuitOwnership(user, ep.event.circuitId);
-    this.ensureEventOpen(ep.event.status);
     checkCongregationPermission(user, ep.congregationId, 'passageiros');
+    assertCongregationParticipates(ep.event, ep.congregationId);
+    this.ensureEventOpen(ep.event.status);
     await this.congregationEventStatusService.ensureNotFinalized(ep.eventId, ep.congregationId, user, 'inscrições');
 
     const activeDays = ep.event.eventDays.filter((d) => d.status === EventDayStatus.ACTIVE);
@@ -639,7 +654,7 @@ export class EventPassengersService {
   async remove(id: string, user: JwtPayload): Promise<void> {
     const ep = await this.prisma.client.eventPassenger.findUnique({
       where: { id },
-      include: { event: true },
+      include: { event: { include: EVENT_PARTICIPATING_CONGREGATIONS } },
     });
 
     if (!ep) {
@@ -648,9 +663,10 @@ export class EventPassengersService {
     }
 
     checkCircuitOwnership(user, ep.event.circuitId);
+    checkCongregationPermission(user, ep.congregationId, 'passageiros');
+    assertCongregationParticipates(ep.event, ep.congregationId);
     this.ensureEventOpen(ep.event.status);
     this.checkDeadlinePermission(ep.event.registrationDeadline, user.role);
-    checkCongregationPermission(user, ep.congregationId, 'passageiros');
     await this.congregationEventStatusService.ensureNotFinalized(ep.eventId, ep.congregationId, user, 'inscrições');
 
     await this.prisma.client.eventPassenger.delete({ where: { id } });

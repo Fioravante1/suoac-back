@@ -89,6 +89,7 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
     role: overrides.role ?? 'CONGREGATION_COORDINATOR',
     circuitId: overrides.circuitId ?? CIRCUIT_ID,
     congregationId: overrides.congregationId !== undefined ? overrides.congregationId : CONGREGATION_ID,
+    ...(overrides.congregationIds !== undefined && { congregationIds: overrides.congregationIds }),
   };
 }
 
@@ -885,6 +886,65 @@ describe('DashboardService', () => {
       await expect(service.exportFinancialSummary(CIRCUIT_ID, EVENT_ID, buildUser(), 'pdf')).rejects.toThrow(
         NotFoundException,
       );
+    });
+  });
+
+  describe('participação de congregações (SUC-102)', () => {
+    it('deve lançar 403 em getDashboard quando a congregação existe mas não participa do evento', async () => {
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildEvent(),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: 'outra-cong' }],
+      } as never);
+      prismaMock.congregation.findFirst.mockResolvedValue({ id: CONGREGATION_ID, name: 'Central' } as never);
+
+      await expect(
+        service.getDashboard(
+          EVENT_ID,
+          buildUser({ role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID }),
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('deve escolher congregação participante para usuário multi-congregação quando a primária não participa', async () => {
+      const secondaryId = 'cong-participante';
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildEvent(),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: secondaryId }],
+      } as never);
+      prismaMock.congregation.findFirst.mockResolvedValue({ id: secondaryId, name: 'Leste' } as never);
+      (prismaMock.eventPassenger.groupBy as jest.Mock).mockResolvedValue([]);
+      prismaMock.congregationEventStatus.findUnique.mockResolvedValue(null);
+      prismaMock.eventPassenger.findMany.mockResolvedValue([] as never);
+      prismaMock.eventPassenger.count.mockResolvedValue(0);
+      (prismaMock.eventPassengerDay.groupBy as jest.Mock).mockResolvedValue([]);
+
+      const result = await service.getDashboard(
+        EVENT_ID,
+        buildUser({
+          role: 'CONGREGATION_COORDINATOR',
+          congregationId: CONGREGATION_ID,
+          congregationIds: [CONGREGATION_ID, secondaryId],
+        }),
+      );
+
+      expect(result.congregation?.id).toBe(secondaryId);
+    });
+
+    it('deve lançar 403 em getFinancialSummary quando nenhuma congregação do usuário participa', async () => {
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildEvent(),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: 'outra-cong' }],
+      } as never);
+
+      await expect(
+        service.getFinancialSummary(
+          EVENT_ID,
+          buildUser({ role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID }),
+        ),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });
