@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -23,6 +24,8 @@ import { PdfService } from '../common/pdf/pdf.service';
 import { XlsxService } from '../common/xlsx/xlsx.service';
 import type { Prisma } from '../generated/prisma/client';
 import { EventStatus } from '../generated/prisma/enums';
+import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
+import { EVENT_PARTICIPATING_CONGREGATIONS, userParticipatesInEvent } from '../events/event-participation.util';
 import { PrismaService } from '../prisma/prisma.service';
 import type { CreateRefundDto } from './dto/create-refund.dto';
 import type { ExportRefundsQueryDto } from './dto/export-refunds-query.dto';
@@ -363,7 +366,14 @@ export class RefundsService {
   private async loadCancelledEvent(eventId: string, user: JwtPayload): Promise<LoadedCancelledEvent> {
     const event = await this.prisma.client.event.findUnique({
       where: { id: eventId },
-      select: { id: true, title: true, circuitId: true, status: true },
+      select: {
+        id: true,
+        title: true,
+        circuitId: true,
+        status: true,
+        allCongregations: true,
+        ...EVENT_PARTICIPATING_CONGREGATIONS,
+      },
     });
 
     if (!event) {
@@ -371,6 +381,15 @@ export class RefundsService {
     }
 
     checkCircuitOwnership(user, event.circuitId);
+
+    if (!userParticipatesInEvent(event, user)) {
+      throw new ForbiddenException(
+        fieldErrorBody(403, 'Esta congregação não participa deste evento', {
+          code: EVENT_ERROR_CODES.CONGREGATION_NOT_PARTICIPATING,
+        }),
+      );
+    }
+
     this.ensureEventCancelled(event.status);
 
     return event;
