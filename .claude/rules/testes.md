@@ -67,9 +67,11 @@ isolado perceba.
   validação e `AllExceptionsFilter`) que valide o status HTTP e o corpo exato de **cada** resposta
   de erro documentada.
 - **Onde escrever:** em um teste E2E (`test/*.e2e-spec.ts`) quando o fluxo já exercita o banco, ou
-  em um teste HTTP de integração com `TestingModule` + `app.init()` + `supertest` (mockando apenas o
-  `PrismaService`, mantendo o pipeline HTTP real com `AllExceptionsFilter`, `ValidationPipe` e
-  guards ativos) para rodar dentro de `npm run check`.
+  em um teste HTTP de integração (`*.http-contract.spec.ts` / `*.spec.ts`) usando
+  `createHttpContractApp` (`src/common/http-testing/create-http-contract-app.ts`), que monta
+  `FastifyAdapter` + `AllExceptionsFilter` + `ValidationPipe` reais sem Docker para rodar como
+  portão automático dentro do `npm run check` (ver `src/common/filters/http-error-contract.spec.ts`
+  e `src/auth/auth.http-contract.spec.ts`).
 
 ### Repetição em testes: o que extrair e o que manter
 
