@@ -46,3 +46,8 @@ A verificação obrigatória do repositório precisa passar inteira antes de o t
 pronto — não parcialmente, não "só o que mudou". O comando está no `AGENTS.md` de cada repositório.
 Se algo falhar e você não for corrigir, diga qual teste falhou e por quê; nunca relate conclusão com
 verificação quebrada.
+
+Quando o card tocar os dois repositórios ou alterar um contrato entre frontend e backend, além do
+`check` de cada lado, confira backend e frontend contra o **mesmo bloco Contrato** antes de concluir
+(rotas, métodos, payloads, códigos e campos extras de erro, constantes compartilhadas e casos de
+borda como primeiro acesso e janela de deploy).
