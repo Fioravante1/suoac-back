@@ -619,7 +619,10 @@ describe('EventsService', () => {
 
       expect(prismaMock.event.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          include: { cancelledBy: { select: { id: true, name: true } }, eventDays: { orderBy: { dayNumber: 'asc' } } },
+          include: expect.objectContaining({
+            cancelledBy: { select: { id: true, name: true } },
+            eventDays: { orderBy: { dayNumber: 'asc' } },
+          }),
         }),
       );
     });
@@ -689,7 +692,14 @@ describe('EventsService', () => {
 
       expect(prismaMock.event.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { circuitId, status: 'OPEN' },
+          where: {
+            circuitId,
+            status: 'OPEN',
+            OR: [
+              { allCongregations: true },
+              { participatingCongregations: { some: { congregationId: { in: ['cong-1'] } } } },
+            ],
+          },
         }),
       );
     });
@@ -705,7 +715,14 @@ describe('EventsService', () => {
 
       expect(prismaMock.event.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { circuitId, status: { not: 'DRAFT' } },
+          where: {
+            circuitId,
+            status: { not: 'DRAFT' },
+            OR: [
+              { allCongregations: true },
+              { participatingCongregations: { some: { congregationId: { in: ['cong-1'] } } } },
+            ],
+          },
         }),
       );
     });
@@ -725,7 +742,12 @@ describe('EventsService', () => {
       return buildEventDay({ date: new Date(`${date}T00:00:00Z`), ...overrides });
     }
 
-    function currentEventQuery(): { where: { OR: Array<{ status: string }> } } {
+    function currentEventQuery(): {
+      where: {
+        OR: Array<{ status: string }>;
+        AND?: Array<{ OR?: Array<{ status?: string; allCongregations?: boolean }> }>;
+      };
+    } {
       return prismaMock.event.findMany.mock.calls[0]?.[0] as never;
     }
 
@@ -833,7 +855,8 @@ describe('EventsService', () => {
 
       const result = await service.findCurrent(circuitId, congregationUser, now);
 
-      expect(currentEventQuery().where.OR.map((step) => step.status)).toEqual(['OPEN', 'CLOSED']);
+      const statusSteps = currentEventQuery().where.AND?.[0]?.OR ?? [];
+      expect(statusSteps.map((step) => step.status)).toEqual(['OPEN', 'CLOSED']);
       expect(result).toBeNull();
     });
 
@@ -954,14 +977,15 @@ describe('EventsService', () => {
 
       await service.update(eventId, { registrationDeadline: '2026-10-12', paymentDeadline: '2026-10-19' }, buildUser());
 
-      expect(prismaMock.event.update).toHaveBeenCalledWith({
-        include: { cancelledBy: { select: { id: true, name: true } } },
-        where: { id: eventId },
-        data: {
-          registrationDeadline: new Date('2026-10-13T02:59:59.999Z'),
-          paymentDeadline: new Date('2026-10-20T02:59:59.999Z'),
-        },
-      });
+      expect(prismaMock.event.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: eventId },
+          data: {
+            registrationDeadline: new Date('2026-10-13T02:59:59.999Z'),
+            paymentDeadline: new Date('2026-10-20T02:59:59.999Z'),
+          },
+        }),
+      );
     });
 
     it('deve rejeitar CIRCUIT_ASSISTANT de editar registrationDeadline em OPEN', async () => {
@@ -1003,11 +1027,12 @@ describe('EventsService', () => {
       const result = await service.update(eventId, {}, buildUser());
 
       expect(result).toBeDefined();
-      expect(prismaMock.event.update).toHaveBeenCalledWith({
-        include: { cancelledBy: { select: { id: true, name: true } } },
-        where: { id: eventId },
-        data: {},
-      });
+      expect(prismaMock.event.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: eventId },
+          data: {},
+        }),
+      );
     });
 
     it('deve normalizar state para uppercase ao atualizar', async () => {
@@ -1086,11 +1111,12 @@ describe('EventsService', () => {
 
       const result = await service.transitionStatus(eventId, { status: 'OPEN' }, buildUser());
 
-      expect(prismaMock.event.update).toHaveBeenCalledWith({
-        include: { cancelledBy: { select: { id: true, name: true } } },
-        where: { id: eventId, status: 'DRAFT' },
-        data: { status: 'OPEN', publishedAt: expect.any(Date) },
-      });
+      expect(prismaMock.event.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: eventId, status: 'DRAFT' },
+          data: { status: 'OPEN', publishedAt: expect.any(Date) },
+        }),
+      );
       expect(result.publishedAt).toEqual(publishedAt);
     });
 
@@ -1100,11 +1126,12 @@ describe('EventsService', () => {
 
       await service.transitionStatus(eventId, { status: 'CLOSED' }, buildUser());
 
-      expect(prismaMock.event.update).toHaveBeenCalledWith({
-        include: { cancelledBy: { select: { id: true, name: true } } },
-        where: { id: eventId, status: 'OPEN' },
-        data: { status: 'CLOSED', registrationClosedAt: expect.any(Date) },
-      });
+      expect(prismaMock.event.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: eventId, status: 'OPEN' },
+          data: { status: 'CLOSED', registrationClosedAt: expect.any(Date) },
+        }),
+      );
     });
 
     it('não deve mexer nos marcos das inscrições ao finalizar', async () => {
@@ -1113,11 +1140,12 @@ describe('EventsService', () => {
 
       await service.transitionStatus(eventId, { status: 'FINISHED' }, buildUser());
 
-      expect(prismaMock.event.update).toHaveBeenCalledWith({
-        include: { cancelledBy: { select: { id: true, name: true } } },
-        where: { id: eventId, status: 'CLOSED' },
-        data: { status: 'FINISHED' },
-      });
+      expect(prismaMock.event.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: eventId, status: 'CLOSED' },
+          data: { status: 'FINISHED' },
+        }),
+      );
     });
 
     it('deve rejeitar transição inválida DRAFT → CLOSED', async () => {
@@ -1152,11 +1180,12 @@ describe('EventsService', () => {
       const result = await service.transitionStatus(eventId, { status: 'OPEN' }, buildUser());
 
       expect(result.status).toBe('OPEN');
-      expect(prismaMock.event.update).toHaveBeenCalledWith({
-        include: { cancelledBy: { select: { id: true, name: true } } },
-        where: { id: eventId, status: 'CLOSED' },
-        data: { status: 'OPEN', registrationClosedAt: null },
-      });
+      expect(prismaMock.event.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: eventId, status: 'CLOSED' },
+          data: { status: 'OPEN', registrationClosedAt: null },
+        }),
+      );
     });
 
     it('deve recusar reabrir as inscrições de um evento que já terminou (422), mesmo antes do prazo', async () => {
@@ -1430,6 +1459,7 @@ describe('EventsService', () => {
             type: source.type,
             ticketPrice: source.ticketPrice,
             status: 'DRAFT',
+            allCongregations: true,
             registrationDeadline: source.registrationDeadline,
             paymentDeadline: source.paymentDeadline,
             venue: source.venue,
@@ -1454,7 +1484,10 @@ describe('EventsService', () => {
               })),
             },
           },
-          include: { cancelledBy: { select: { id: true, name: true } }, eventDays: { orderBy: { dayNumber: 'asc' } } },
+          include: expect.objectContaining({
+            cancelledBy: { select: { id: true, name: true } },
+            eventDays: { orderBy: { dayNumber: 'asc' } },
+          }),
         });
         expect(result).toMatchObject({
           id: 'evento-novo',
@@ -1547,6 +1580,153 @@ describe('EventsService', () => {
 
       await expect(service.duplicate(eventId, buildUser())).resolves.toMatchObject({ id: 'copia', status: 'DRAFT' });
       expect(auditLogMock.log).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // ── participação de congregações (SUC-102) ────────────────────
+  describe('participação de congregações (SUC-102)', () => {
+    const congA = '33333333-3333-4333-8333-333333333333';
+    const congB = '44444444-4444-4444-8444-444444444444';
+
+    it('cria evento com participação explícita deduplicada quando allCongregations é false', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.congregation.findMany.mockResolvedValue([{ id: congA }, { id: congB }] as never);
+      prismaMock.event.create.mockResolvedValue({
+        ...buildPrismaEventWithDays(),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: congA }, { congregationId: congB }],
+      } as never);
+
+      const result = await service.create(circuitId, buildUser(), {
+        ...buildCreateDto(),
+        allCongregations: false,
+        congregationIds: [congB, congA, congA],
+      });
+
+      expect(result.allCongregations).toBe(false);
+      expect(result.congregationIds).toEqual([congA, congB]);
+      expect(prismaMock.event.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            allCongregations: false,
+            participatingCongregations: {
+              create: [{ congregationId: congB }, { congregationId: congA }],
+            },
+          }),
+        }),
+      );
+    });
+
+    it('infere allCongregations=false quando congregationIds vem preenchido sem flag explícita', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.congregation.findMany.mockResolvedValue([{ id: congA }] as never);
+      prismaMock.event.create.mockResolvedValue({
+        ...buildPrismaEventWithDays(),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: congA }],
+      } as never);
+
+      const result = await service.create(circuitId, buildUser(), {
+        ...buildCreateDto(),
+        congregationIds: [congA],
+      });
+
+      expect(result.allCongregations).toBe(false);
+      expect(result.congregationIds).toEqual([congA]);
+    });
+
+    it('oculta evento no findOne (404) para papel de congregação que não participa', async () => {
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildPrismaEventWithDays({ status: 'OPEN' }),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: congB }],
+      } as never);
+
+      await expect(
+        service.findOne(eventId, buildUser({ role: 'CONGREGATION_COORDINATOR', congregationId: congA })),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('atualiza participação em OPEN via transação interativa com lock e limpa status órfãos', async () => {
+      const existing = {
+        ...buildPrismaEvent({ status: 'OPEN' }),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: congA }, { congregationId: congB }],
+      };
+      const updated = {
+        ...buildPrismaEvent({ status: 'OPEN' }),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: congA }],
+      };
+
+      prismaMock.event.findUnique.mockResolvedValue(existing as never);
+      prismaMock.$transaction.mockImplementation(async (cb: unknown) => {
+        const tx = mockDeep<PrismaClientType>();
+        tx.$executeRaw.mockResolvedValue(1);
+        tx.event.findUnique.mockResolvedValue(existing as never);
+        tx.congregation.findMany.mockResolvedValue([{ id: congA }] as never);
+        tx.eventPassenger.findMany.mockResolvedValue([]);
+        tx.eventCongregation.deleteMany.mockResolvedValue({ count: 2 });
+        tx.eventCongregation.createMany.mockResolvedValue({ count: 1 });
+        tx.congregationEventStatus.deleteMany.mockResolvedValue({ count: 1 });
+        tx.event.update.mockResolvedValue(updated as never);
+        return (cb as (client: PrismaClientType) => Promise<unknown>)(tx);
+      });
+
+      const result = await service.update(eventId, { allCongregations: false, congregationIds: [congA] }, buildUser());
+
+      expect(result.allCongregations).toBe(false);
+      expect(result.congregationIds).toEqual([congA]);
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejeita create com congregationIds vazio sem allCongregations (alinhado ao update)', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+
+      await expect(
+        service.create(circuitId, buildUser(), { ...buildCreateDto(), congregationIds: [] }),
+      ).rejects.toThrow(UnprocessableEntityException);
+    });
+
+    it('rejeita transição DRAFT → OPEN quando nenhuma congregação participante segue ativa', async () => {
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildPrismaEventWithDays({ status: 'DRAFT' }),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: congA }],
+      } as never);
+      prismaMock.congregation.count.mockResolvedValue(0);
+
+      await expect(service.transitionStatus(eventId, { status: 'OPEN' }, buildUser())).rejects.toThrow(
+        UnprocessableEntityException,
+      );
+    });
+
+    it('duplica evento com participação explícita preservando apenas congregações ativas', async () => {
+      const source = {
+        ...buildPrismaEventWithDays(),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: congA }, { congregationId: congB }],
+      };
+      prismaMock.event.findFirst.mockResolvedValue(source as never);
+      prismaMock.congregation.findMany.mockResolvedValue([{ id: congA }] as never);
+      prismaMock.event.create.mockResolvedValue({
+        ...buildPrismaEventWithDays({ id: 'copia' }),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: congA }],
+      } as never);
+
+      const result = await service.duplicate(eventId, buildUser());
+
+      expect(result.allCongregations).toBe(false);
+      expect(result.congregationIds).toEqual([congA]);
+      expect(prismaMock.event.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            allCongregations: false,
+            participatingCongregations: { create: [{ congregationId: congA }] },
+          }),
+        }),
+      );
     });
   });
 });

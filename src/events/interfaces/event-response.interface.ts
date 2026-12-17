@@ -15,6 +15,10 @@ export interface EventResponse {
   type: string;
   ticketPrice: string;
   status: string;
+  /** `true` quando todas as congregações ativas do circuito participam; `false` quando há lista explícita. */
+  allCongregations: boolean;
+  /** UUIDs ordenados das congregações participantes quando `allCongregations === false`; `[]` quando `true`. */
+  congregationIds: string[];
   /** Último instante do dia do prazo em São Paulo: "até 12/10" é `2026-10-13T02:59:59.999Z`. */
   registrationDeadline: Date;
   /** Mesma regra de `registrationDeadline`. */

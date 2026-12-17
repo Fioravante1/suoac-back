@@ -3,12 +3,14 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsEnum,
   IsISO8601,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   Length,
   Matches,
   Min,
@@ -78,6 +80,18 @@ export class CreateEventDto {
   @IsOptional()
   @IsString()
   observations?: string;
+
+  /** Quando `true` (padrão), todas as congregações ativas do circuito participam (SUC-102). */
+  @IsOptional()
+  @IsBoolean()
+  allCongregations?: boolean;
+
+  /** Congregações participantes quando `allCongregations` for `false` (SUC-102). */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @IsUUID('4', { each: true })
+  congregationIds?: string[];
 
   /** Dias de viagem, de 1 a 14, datas únicas; gravados ordenados por data. Substitui `date`/`endDate`/horários. */
   @IsOptional()
