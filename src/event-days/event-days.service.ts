@@ -3,6 +3,11 @@ import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
+import {
+  EVENT_PARTICIPATING_CONGREGATIONS,
+  type EventParticipationShape,
+  userParticipatesInEvent,
+} from '../events/event-participation.util';
 import { Prisma } from '../generated/prisma/client';
 import { EventDayStatus, EventStatus, EventType } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
@@ -37,6 +42,11 @@ export class EventDaysService {
       throw new NotFoundException('Evento não encontrado');
     }
 
+    if (!userParticipatesInEvent(event, user)) {
+      this.logger.warn(`Acesso negado: Congregação não participa do evento — eventId=${eventId}, role=${user.role}`);
+      throw new NotFoundException('Evento não encontrado');
+    }
+
     this.logger.debug(`Listando dias do evento — eventId=${eventId}`);
 
     const days = await this.prisma.client.eventDay.findMany({
@@ -50,7 +60,7 @@ export class EventDaysService {
   async findOne(id: string, user: JwtPayload): Promise<EventDayResponse> {
     const day = await this.prisma.client.eventDay.findUnique({
       where: { id },
-      include: { event: true },
+      include: { event: { include: EVENT_PARTICIPATING_CONGREGATIONS } },
     });
 
     if (!day) {
@@ -62,6 +72,11 @@ export class EventDaysService {
 
     if (!isCircuitRole(user.role) && day.event.status === 'DRAFT') {
       this.logger.warn(`Acesso negado: Evento em DRAFT — id=${id}, eventId=${day.eventId}, role=${user.role}`);
+      throw new NotFoundException('Dia do evento não encontrado');
+    }
+
+    if (!userParticipatesInEvent(day.event, user)) {
+      this.logger.warn(`Acesso negado: Congregação não participa do evento — id=${id}, eventId=${day.eventId}`);
       throw new NotFoundException('Dia do evento não encontrado');
     }
 
@@ -408,10 +423,10 @@ export class EventDaysService {
   private async ensureEventExists(
     eventId: string,
     user: JwtPayload,
-  ): Promise<{ id: string; status: string; circuitId: string }> {
+  ): Promise<{ id: string; status: string; circuitId: string } & EventParticipationShape> {
     const event = await this.prisma.client.event.findUnique({
       where: { id: eventId },
-      select: { id: true, status: true, circuitId: true },
+      select: { id: true, status: true, circuitId: true, allCongregations: true, ...EVENT_PARTICIPATING_CONGREGATIONS },
     });
 
     if (!event) {

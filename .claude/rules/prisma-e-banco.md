@@ -137,3 +137,41 @@ npm run db:seed:prod
 Migration do Prisma entra **no mesmo commit** da mudança de `schema.prisma` que a originou. Separá-las
 produz um commit que não roda sozinho e um histórico em que nenhum dos dois pode ser revertido com
 segurança.
+
+---
+
+### Papéis de menor privilégio e intervenção manual em produção
+
+O banco remoto (Neon) separa o acesso por função (SUC-95) — nunca use o papel dono para consulta de
+diagnóstico nem para o runtime da API:
+
+- **`suoac_leitura`**: somente leitura (`SELECT` nas tabelas da aplicação). Toda consulta de
+  investigação ou diagnóstico em staging e produção usa este papel.
+- **`suoac_api`**: runtime da API (`DATABASE_URL` no Coolify). Tem apenas `SELECT`, `INSERT`,
+  `UPDATE` e `DELETE` nas tabelas da aplicação — sem `TRUNCATE`, sem DDL (`CREATE`/`ALTER`/`DROP`) e
+  sem acesso à tabela `_prisma_migrations`.
+- **`neondb_owner`**: dono do banco (`DIRECT_URL` no Coolify). Reservado às migrations automáticas
+  no `scripts/docker-entrypoint.sh` e a intervenções pontuais que exijam DDL ou manutenção de papéis.
+- **Criação de papéis sempre via SQL:** nunca crie papéis de aplicação pelo console web do Neon,
+  porque ele os inclui em `neon_superuser`. Confira em `pg_auth_members` após criar.
+- **Sem `.env.production` no disco:** credenciais de produção vivem apenas no cofre de senhas e no
+  Coolify. Se uma operação pontual exigir o arquivo local, recrie a partir do cofre, execute e apague
+  em seguida. Senhas nunca passam por chat, card, commit ou print.
+
+#### Roteiro obrigatório para intervenção manual em produção
+
+Qualquer escrita feita direto no banco pula o `audit_logs` da aplicação e não deixa trilha automática.
+Por isso, toda intervenção manual em produção segue estes cinco passos, nesta ordem:
+
+1. **Criar um branch de backup no Neon** antes de qualquer escrita, com nome datado
+   (ex.: `producao-antes-<motivo>-AAAA-MM-DD`).
+2. **Rodar em dry-run** primeiro (consulta de leitura ou transação finalizada com `ROLLBACK`, de
+   preferência num branch descartável), verificando exatamente quais registros e quantas linhas serão
+   tocados.
+3. **Aplicar dentro de uma transação com verificação** (`BEGIN; ...` conferência da contagem e do
+   resultado esperado antes do `COMMIT;`, abortando com `ROLLBACK;` diante de qualquer divergência).
+4. **Conferir o resultado após o `COMMIT`** — validar contagem, integridade dos dados e o fluxo
+   correspondente na aplicação.
+5. **Comentar no card do Jira** o que foi alterado, quantos registros mudaram, por quê e qual branch
+   de backup foi criado (e quando apagá-lo). Nunca registre host, endpoint, string de conexão,
+   credencial ou dado pessoal no comentário nem no repositório.

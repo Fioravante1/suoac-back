@@ -14,6 +14,7 @@ import type { JwtPayload } from '../src/auth/interfaces/jwt-payload.interface';
 import { PasswordResetService } from '../src/auth/password-reset.service';
 import { EmailSender } from '../src/common/email/email-sender';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter';
+import { validationExceptionFactory } from '../src/common/validation/validation-exception.factory';
 import { HashingService } from '../src/common/hashing/hashing.service';
 import type { PrismaClient } from '../src/generated/prisma/client';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -104,7 +105,14 @@ describe('Troca voluntária de senha (e2e)', () => {
         req.user = USER;
         done();
       });
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+        exceptionFactory: validationExceptionFactory,
+      }),
+    );
     app.useGlobalFilters(new AllExceptionsFilter());
     await app.init();
     await app.getHttpAdapter().getInstance().ready();

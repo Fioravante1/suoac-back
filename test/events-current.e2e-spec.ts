@@ -7,6 +7,7 @@ import request from 'supertest';
 import { CircuitOwnershipGuard } from '../src/auth/guards/circuit-ownership.guard';
 import type { JwtPayload } from '../src/auth/interfaces/jwt-payload.interface';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter';
+import { validationExceptionFactory } from '../src/common/validation/validation-exception.factory';
 import { EventsController } from '../src/events/events.controller';
 import { EventsService } from '../src/events/events.service';
 
@@ -45,7 +46,14 @@ describe('Contrato HTTP do evento atual do circuito (e2e)', () => {
         req.user = USER;
         done();
       });
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+        exceptionFactory: validationExceptionFactory,
+      }),
+    );
     app.useGlobalFilters(new AllExceptionsFilter());
     await app.init();
     await app.getHttpAdapter().getInstance().ready();

@@ -1822,4 +1822,28 @@ describe('EventPassengersService', () => {
       });
     });
   });
+
+  describe('participação de congregações (SUC-102)', () => {
+    it('deve bloquear inscrição com 403 quando a congregação não participa do evento', async () => {
+      prismaMock.event.findUnique.mockResolvedValue({
+        ...buildEvent(),
+        allCongregations: false,
+        participatingCongregations: [{ congregationId: 'outra-cong' }],
+      } as never);
+      prismaMock.passenger.findUnique.mockResolvedValue({
+        id: PASSENGER_ID,
+        congregationId: CONGREGATION_ID,
+        rgHash: 'rg-hash-1',
+        congregation: { circuitId: 'circuit-1' },
+      } as never);
+
+      await expect(
+        service.create(
+          EVENT_ID,
+          buildUser({ role: 'CONGREGATION_COORDINATOR', circuitId: 'circuit-1', congregationId: CONGREGATION_ID }),
+          { passengerId: PASSENGER_ID },
+        ),
+      ).rejects.toThrow(ForbiddenException);
+    });
+  });
 });

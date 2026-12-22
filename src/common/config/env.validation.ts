@@ -28,6 +28,14 @@ export function validateEnv(config: Record<string, unknown>): Record<string, unk
   requireMinLength('JWT_REFRESH_SECRET', MIN_SECRET_LENGTH);
   requireMinLength('PASSWORD_PEPPER', MIN_SECRET_LENGTH);
 
+  // Segredo compartilhado com o BFF para confiar em `X-Client-IP` no rate limit (SUC-47).
+  // Opcional quando ausente (fallback para `request.ip`, permitindo rollout independente
+  // entre front e API), mas quando definido precisa ter força mínima.
+  const bffSecret = config['BFF_SECRET'];
+  if (typeof bffSecret === 'string' && bffSecret.trim().length > 0 && bffSecret.trim().length < MIN_SECRET_LENGTH) {
+    errors.push(`BFF_SECRET deve ter no mínimo ${MIN_SECRET_LENGTH} caracteres (atual: ${bffSecret.trim().length})`);
+  }
+
   // `Buffer.from(valor, 'hex')` ignora caracteres não hexadecimais em silêncio,
   // então o formato é checado antes, pela regex.
   const requireHexKey = (key: string): void => {

@@ -120,10 +120,13 @@ model Congregation {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   users                   User[]
+  userCongregations       UserCongregation[]
   passengers              Passenger[]
   eventPassengers         EventPassenger[]
   congregationEventStatus CongregationEventStatus[]
+  eventParticipations     EventCongregation[]
   invitations             Invitation[]
+  refunds                 Refund[]
 
   @@index([circuitId])
   @@map("congregations")
@@ -142,9 +145,6 @@ model User {
   /// dependente de formatação.
   phone              String?   @db.VarChar(20)
   passwordHash       String?   @map("password_hash") @db.VarChar(255)
-  /// Legado: a sessão passou para `Session` (SUC-77). Nada mais lê nem grava esta
-  /// coluna; ela fica até o deploy seguinte à migration, que a remove (contract).
-  refreshTokenHash   String?   @map("refresh_token_hash") @db.VarChar(255)
   /// Versao da sessao. Toda redefinicao ou troca de senha incrementa, e o
   /// JwtAuthGuard recusa access tokens emitidos com versao anterior — e o que
   /// mata o token roubado no instante da redefinicao, sem esperar os 15 minutos
@@ -172,10 +172,12 @@ model User {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   accounts               Account[]
+  congregations          UserCongregation[]
   cancelledEvents        Event[]                   @relation("EventCancelledBy")
   createdEvents          Event[]                   @relation("EventCreatedBy")
   registeredPassengers   EventPassenger[]          @relation("RegisteredBy")
   registeredPayments     Payment[]                 @relation("PaymentRegisteredBy")
+  registeredRefunds      Refund[]                  @relation("RefundRegisteredBy")
   registeredExpenses     Expense[]                 @relation("ExpenseRegisteredBy")
   finalizedLists         CongregationEventStatus[] @relation("FinalizedBy")
   createdInvitations     Invitation[]              @relation("InvitationCreatedBy")
@@ -187,6 +189,27 @@ model User {
   @@index([circuitId])
   @@index([congregationId])
   @@map("users")
+}
+
+/// Vínculo N:N entre usuário e congregações (SUC-66). Permite que um usuário
+/// existente seja vinculado a outra congregação do mesmo circuito sem perder o
+/// acesso à congregação anterior. `User.congregationId` permanece como a
+/// congregação primária para retrocompatibilidade em rolling update.
+model UserCongregation {
+  id String @id @default(uuid()) @db.Uuid
+
+  userId String @map("user_id") @db.Uuid
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  congregationId String       @map("congregation_id") @db.Uuid
+  congregation   Congregation @relation(fields: [congregationId], references: [id], onDelete: Cascade)
+
+  role      UserRole
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([userId, congregationId])
+  @@index([congregationId])
+  @@map("user_congregations")
 }
 
 /// Uma sessão por dispositivo (SUC-77). O refresh token carrega o `id` como `sid`,
@@ -232,7 +255,10 @@ model Event {
   title       String      @db.VarChar(200)
   type        EventType
   ticketPrice Decimal     @map("ticket_price") @db.Decimal(10, 2)
-  status      EventStatus @default(DRAFT)
+  status           EventStatus @default(DRAFT)
+  /// Quando `true` (padrão), todas as congregações ativas do circuito participam do evento.
+  /// Quando `false`, apenas as congregações listadas em `participatingCongregations` participam (SUC-102).
+  allCongregations Boolean     @default(true) @map("all_congregations")
 
   registrationDeadline DateTime @map("registration_deadline")
   paymentDeadline      DateTime @map("payment_deadline")
@@ -265,10 +291,12 @@ model Event {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  eventDays               EventDay[]
-  eventPassengers         EventPassenger[]
-  congregationEventStatus CongregationEventStatus[]
-  expenses                Expense[]
+  eventDays                  EventDay[]
+  eventPassengers            EventPassenger[]
+  congregationEventStatus    CongregationEventStatus[]
+  participatingCongregations EventCongregation[]
+  expenses                   Expense[]
+  refunds                 Refund[]
 
   @@index([circuitId])
   @@index([status])
@@ -293,6 +321,25 @@ model EventDay {
   @@unique([eventId, dayNumber])
   @@index([eventId])
   @@map("event_days")
+}
+
+/// Participação explícita de uma congregação em um evento (SUC-102).
+/// Usada quando `Event.allCongregations = false`; com `true`, todas as
+/// congregações ativas do circuito participam automaticamente.
+model EventCongregation {
+  id String @id @default(uuid()) @db.Uuid
+
+  eventId String @map("event_id") @db.Uuid
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  congregationId String       @map("congregation_id") @db.Uuid
+  congregation   Congregation @relation(fields: [congregationId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([eventId, congregationId])
+  @@index([congregationId])
+  @@map("event_congregations")
 }
 
 // ============================================================
@@ -392,6 +439,32 @@ model Payment {
 
   @@index([eventPassengerId])
   @@map("payments")
+}
+
+// ============================================================
+// REFUNDS (devoluções de evento cancelado — por congregação)
+// ============================================================
+
+model Refund {
+  id           String   @id @default(uuid()) @db.Uuid
+  amount       Decimal  @db.Decimal(10, 2)
+  refundedAt   DateTime @map("refunded_at")
+  observations String?  @db.Text
+
+  eventId String @map("event_id") @db.Uuid
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  congregationId String       @map("congregation_id") @db.Uuid
+  congregation   Congregation @relation(fields: [congregationId], references: [id], onDelete: Cascade)
+
+  registeredById String @map("registered_by_id") @db.Uuid
+  registeredBy   User   @relation("RefundRegisteredBy", fields: [registeredById], references: [id])
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([eventId, congregationId])
+  @@index([congregationId])
+  @@map("refunds")
 }
 
 // ============================================================

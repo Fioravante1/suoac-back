@@ -19,7 +19,7 @@ import { HashingService } from '../common/hashing/hashing.service';
 import { normalizeEmail } from '../common/validators/email.transform';
 import { onlyDigits } from '../common/validators/phone.constants';
 import { Prisma } from '../generated/prisma/client';
-import type { InvitationDeclineReason } from '../generated/prisma/enums';
+import { UserRole, type InvitationDeclineReason } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AcceptInvitationDto } from './dto/accept-invitation.dto';
 import type { DeclineInvitationDto } from './dto/decline-invitation.dto';
@@ -32,6 +32,7 @@ import {
 import {
   exceptionForState,
   invitationEmailAlreadyRegistered,
+  invitationExistingAccountPasswordInvalid,
   invitationExpired,
   invitationNotExpired,
   invitationNotFound,
@@ -135,7 +136,11 @@ export class InvitationsService {
     const invitation = await this.loadByToken(token);
 
     this.assertPending(invitation);
-    await this.assertEmailAvailable(invitation.email);
+    const existingUser = await this.findExistingUserForInvitation(invitation.email);
+
+    if (existingUser) {
+      return this.acceptForExistingUser(invitation, existingUser, dto);
+    }
 
     const passwordHash = await this.hashingService.hash(dto.password);
     const user = await this.consume(invitation, dto, passwordHash);
@@ -200,9 +205,9 @@ export class InvitationsService {
     const invitation = await this.loadByToken(token);
 
     this.assertRenewable(invitation);
-    // A pessoa pode ter criado conta por conta própria desde o convite: o aviso
+    // A pessoa pode já ter vínculo nesta congregação ou conta em outro circuito: o aviso
     // pediria ao coordenador um reenvio que o `resend` recusa.
-    await this.assertEmailAvailable(invitation.email);
+    await this.assertCanBeInvited(invitation.email, invitation.circuitId, invitation.congregationId, invitation.role);
 
     const claimedAt = await this.claimRenewalRequest(invitation);
 
@@ -241,8 +246,8 @@ export class InvitationsService {
 
     const email = normalizeEmail(input.email);
 
-    // Falha cedo: um convite para quem já tem conta nunca poderia ser aceito.
-    await this.assertEmailAvailable(email);
+    // Falha cedo: recusa se o e-mail já pertence a outro circuito ou à mesma congregação.
+    await this.assertCanBeInvited(email, congregation.circuitId, congregation.id, input.role);
 
     const token = this.generateToken();
     const invitation = await this.prisma.client.invitation.create({
@@ -278,9 +283,8 @@ export class InvitationsService {
       throw exceptionForState(state);
     }
 
-    // A pessoa pode ter criado conta por conta própria desde o convite; reenviar
-    // mandaria um link que só leva ao `409` do aceite.
-    await this.assertEmailAvailable(invitation.email);
+    // Recusa reenvio se a pessoa já pertence a outro circuito ou à mesma congregação.
+    await this.assertCanBeInvited(invitation.email, invitation.circuitId, invitation.congregationId, invitation.role);
 
     const token = this.generateToken();
     const updated = await this.updateWhilePending(id, {
@@ -331,6 +335,10 @@ export class InvitationsService {
   ): Promise<SessionUserRow> {
     try {
       return await this.prisma.client.$transaction(async (tx) => {
+        if (invitation.role === UserRole.CONGREGATION_ASSISTANT) {
+          await this.assertNoActiveAssistant(tx, invitation.congregationId);
+        }
+
         const claimed = await tx.invitation.updateMany({
           where: {
             id: invitation.id,
@@ -354,7 +362,7 @@ export class InvitationsService {
           throw new ConflictException('Não foi possível aceitar o convite. Tente novamente.');
         }
 
-        return tx.user.create({
+        const createdUser = await tx.user.create({
           data: {
             name: profile.name,
             email: invitation.email,
@@ -368,6 +376,16 @@ export class InvitationsService {
             termsVersion: profile.termsVersion,
           },
         });
+
+        await tx.userCongregation.create({
+          data: {
+            userId: createdUser.id,
+            congregationId: invitation.congregationId,
+            role: invitation.role as SessionUserRow['role'],
+          },
+        });
+
+        return createdUser;
       });
     } catch (err: unknown) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
@@ -616,14 +634,212 @@ export class InvitationsService {
     return 'PENDING';
   }
 
-  private async assertEmailAvailable(email: string): Promise<void> {
-    // Busca por igualdade, no índice: o banco só guarda e-mail em minúsculas.
-    const existing = await this.prisma.client.user.findUnique({
+  private async findExistingUserForInvitation(email: string): Promise<
+    | (SessionUserRow & {
+        passwordHash: string | null;
+        congregations?: Array<{ congregationId: string }>;
+      })
+    | null
+  > {
+    return this.prisma.client.user.findUnique({
       where: { email: normalizeEmail(email) },
+      include: { congregations: { select: { congregationId: true } } },
+    });
+  }
+
+  private isAlreadyLinkedToCongregation(
+    user: { congregationId: string | null; congregations?: Array<{ congregationId: string }> },
+    congregationId: string,
+  ): boolean {
+    if (user.congregationId === congregationId) {
+      return true;
+    }
+    return (user.congregations ?? []).some((link) => link.congregationId === congregationId);
+  }
+
+  private async assertNoActiveAssistant(tx: Prisma.TransactionClient, congregationId: string): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('congregation-assistant'), hashtext(${congregationId}))`;
+
+    const existingAssistant = await tx.user.findFirst({
+      where: {
+        isActive: true,
+        OR: [
+          { congregationId, role: UserRole.CONGREGATION_ASSISTANT },
+          { congregations: { some: { congregationId, role: UserRole.CONGREGATION_ASSISTANT } } },
+        ],
+      },
       select: { id: true },
     });
 
+    if (existingAssistant) {
+      throw new ConflictException('Já existe um assistente ativo nesta congregação');
+    }
+  }
+
+  private async linkExistingUserInTransaction(
+    invitation: InvitationWithContext,
+    existingUser: SessionUserRow,
+  ): Promise<string> {
+    try {
+      return await this.prisma.client.$transaction(async (tx) => {
+        if (invitation.role === UserRole.CONGREGATION_ASSISTANT) {
+          await this.assertNoActiveAssistant(tx, invitation.congregationId);
+        }
+
+        const claimed = await tx.invitation.updateMany({
+          where: {
+            id: invitation.id,
+            tokenHash: invitation.tokenHash,
+            usedAt: null,
+            revokedAt: null,
+            declinedAt: null,
+            expiresAt: { gt: new Date() },
+          },
+          data: { usedAt: new Date() },
+        });
+
+        if (claimed.count !== 1) {
+          const current = await tx.invitation.findUniqueOrThrow({
+            where: { id: invitation.id },
+            include: CONTEXT_INCLUDE,
+          });
+          this.assertPending(current);
+          throw new ConflictException('Não foi possível aceitar o convite. Tente novamente.');
+        }
+
+        // Garante que a congregação anterior do usuário também esteja em `user_congregations`.
+        if (existingUser.congregationId) {
+          await tx.userCongregation.upsert({
+            where: {
+              userId_congregationId: {
+                userId: existingUser.id,
+                congregationId: existingUser.congregationId,
+              },
+            },
+            create: {
+              userId: existingUser.id,
+              congregationId: existingUser.congregationId,
+              role: existingUser.role,
+            },
+            update: {},
+          });
+        }
+
+        const createdLink = await tx.userCongregation.create({
+          data: {
+            userId: existingUser.id,
+            congregationId: invitation.congregationId,
+            role: invitation.role as SessionUserRow['role'],
+          },
+        });
+
+        return createdLink.id;
+      });
+    } catch (err: unknown) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw invitationEmailAlreadyRegistered();
+      }
+
+      throw err;
+    }
+  }
+
+  private async acceptForExistingUser(
+    invitation: InvitationWithContext,
+    existingUser: SessionUserRow & {
+      passwordHash: string | null;
+      congregations?: Array<{ congregationId: string }>;
+    },
+    dto: AcceptInvitationDto,
+  ): Promise<AuthResponse> {
+    // Isolamento multi-tenant e integridade de papel: vínculo por convite só é permitido
+    // dentro do mesmo circuito, para conta ativa de papel de congregação idêntico ao convite
+    // que ainda não esteja vinculada à congregação de destino.
+    const sameCircuit = existingUser.circuitId === invitation.circuitId;
+    const compatibleRole = !isCircuitRole(existingUser.role) && existingUser.role === invitation.role;
+    const alreadyLinked = this.isAlreadyLinkedToCongregation(existingUser, invitation.congregationId);
+    if (!sameCircuit || !existingUser.isActive || !compatibleRole || alreadyLinked) {
+      this.logger.warn(
+        `Convite recusado para conta existente — userId=${existingUser.id} sameCircuit=${sameCircuit} compatibleRole=${compatibleRole} alreadyLinked=${alreadyLinked}`,
+      );
+      throw invitationEmailAlreadyRegistered();
+    }
+
+    // Impede account takeover em endpoint público: quem aceita o convite precisa comprovar
+    // que é dono da conta existente informando a senha atual.
+    const passwordMatches =
+      existingUser.passwordHash !== null && (await this.hashingService.verify(existingUser.passwordHash, dto.password));
+    if (!passwordMatches) {
+      this.logger.warn(
+        `Senha inválida ao vincular conta existente por convite — invitationId=${invitation.id} userId=${existingUser.id}`,
+      );
+      throw invitationExistingAccountPasswordInvalid();
+    }
+
+    const linkId = await this.linkExistingUserInTransaction(invitation, existingUser);
+
+    const session = await this.authService.issueSession(existingUser);
+
+    this.logger.log(
+      `Usuário existente vinculado a nova congregação — invitationId=${invitation.id} userId=${existingUser.id} congregationId=${invitation.congregationId}`,
+    );
+
+    void this.notifyInviter(invitation, 'aceite', (to) =>
+      buildInvitationAcceptedEmail({
+        to,
+        inviterName: invitation.createdBy.name,
+        userName: existingUser.name,
+        userEmail: invitation.email,
+        congregation: invitation.congregation.name,
+      }),
+    );
+
+    void this.auditLogService
+      .log('CREATE', 'UserCongregation', linkId, existingUser.id, {
+        oldValues: null,
+        newValues: {
+          invitationId: invitation.id,
+          userId: existingUser.id,
+          congregationId: invitation.congregationId,
+          role: invitation.role,
+        },
+      })
+      .catch((err: unknown) => this.logger.error({ err, entityId: linkId }, 'Falha ao gravar audit log'));
+
+    return session;
+  }
+
+  private async assertCanBeInvited(
+    email: string,
+    circuitId: string,
+    congregationId: string,
+    role: string,
+  ): Promise<void> {
+    // Busca por igualdade, no índice: o banco só guarda e-mail em minúsculas.
+    const existing = await this.prisma.client.user.findUnique({
+      where: { email: normalizeEmail(email) },
+      select: {
+        id: true,
+        circuitId: true,
+        role: true,
+        isActive: true,
+        congregationId: true,
+        congregations: { select: { congregationId: true } },
+      },
+    });
+
     if (!existing) {
+      return;
+    }
+
+    const canLink =
+      existing.circuitId === circuitId &&
+      existing.isActive === true &&
+      !isCircuitRole(existing.role) &&
+      existing.role === role &&
+      !this.isAlreadyLinkedToCongregation(existing, congregationId);
+
+    if (canLink) {
       return;
     }
 
@@ -653,7 +869,14 @@ export class InvitationsService {
   ): Promise<void> {
     try {
       await this.emailSender.send(
-        buildInvitationEmail(invitation.email, invitation.name, inviterName, congregationName, link),
+        buildInvitationEmail(
+          invitation.email,
+          invitation.name,
+          inviterName,
+          congregationName,
+          link,
+          invitation.role as UserRole,
+        ),
       );
       this.logger.log(`E-mail de convite enviado — invitationId=${invitation.id}`);
     } catch (err: unknown) {

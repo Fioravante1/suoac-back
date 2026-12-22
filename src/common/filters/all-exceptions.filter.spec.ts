@@ -225,6 +225,22 @@ describe('AllExceptionsFilter', () => {
       expectResponse(reply, 400, { statusCode: 400, message: messages, error: 'Bad Request' });
     });
 
+    it('deve repassar os caminhos dos campos recusados pelo ValidationPipe', () => {
+      // Forma montada pela `validationExceptionFactory` (SUC-61): frase inteira em
+      // `message` e caminho completo em `fields`.
+      const fields = [{ field: 'coordinator.password', message: 'A senha deve conter um símbolo' }];
+      const exception = new BadRequestException({
+        statusCode: 400,
+        message: ['A senha deve conter um símbolo'],
+        error: 'Bad Request',
+        fields,
+      });
+
+      const { reply } = catchException(filter, exception);
+
+      expectResponse(reply, 400, { message: ['A senha deve conter um símbolo'], fields });
+    });
+
     it('deve preservar UnprocessableEntityException (422)', () => {
       const exception = new UnprocessableEntityException('Evento já finalizado');
       const { reply } = catchException(filter, exception);

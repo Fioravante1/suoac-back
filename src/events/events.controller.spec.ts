@@ -25,6 +25,8 @@ function buildEvent(overrides: Partial<EventResponse> = {}): EventResponse {
     type: overrides.type ?? 'ASSEMBLY',
     ticketPrice: overrides.ticketPrice ?? '25.00',
     status: overrides.status ?? 'DRAFT',
+    allCongregations: overrides.allCongregations ?? true,
+    congregationIds: overrides.congregationIds ?? [],
     registrationDeadline: new Date('2026-06-01T00:00:00Z'),
     paymentDeadline: new Date('2026-06-15T00:00:00Z'),
     publishedAt: overrides.publishedAt ?? null,

@@ -35,8 +35,10 @@ registre URL nem `cloudId` em arquivos do repositório.
   recuperável meses depois.
 - **Mudança de contrato entre frontend e backend**: comente nos cards dos **dois** lados, não apenas
   no do repositório onde você está; quando o mesmo card cobre os dois, num comentário dele. Quebra de
-  contrato descoberta em tempo de integração é retrabalho dobrado. Se o card expõe um endpoint novo,
-  inclua método, rota, payload e códigos de resposta no comentário.
+  contrato descoberta em tempo de integração é retrabalho dobrado. Registre o bloco **Contrato**
+  completo: rotas, métodos, campos de entrada e saída, códigos de resposta (sucesso e erro, com
+  `code` e campos extras), constantes compartilhadas (prazos, limites) e comportamento em primeiro
+  acesso e janela de deploy.
 - **Trabalho descoberto no caminho** (dependência que falta, bug, parte do outro repositório): entra
   no card em andamento, não em card novo (ver a postura do agente). Comente no card o que entrou e
   por quê **antes** de seguir: é o comentário que mostra ao board que o escopo cresceu. Se o trabalho
@@ -77,6 +79,10 @@ precisa bastar sozinho. Todo card tem:
 - **Contexto**: por que o card existe e o que há hoje. Quando algo não existe no sistema, diga isso
   explicitamente — é a informação que mais economiza tempo de quem for executar.
 - **Escopo** e, quando houver risco de confusão, **fora de escopo**.
+- **Contrato** _(obrigatório quando o card toca os dois repositórios ou cria/altera endpoint)_:
+  bloco fixo com rotas, métodos, campos de entrada e saída, códigos de sucesso e erro (incluindo
+  `code` e campos extras), constantes repetidas nos dois lados (prazos, limites) e comportamento em
+  primeiro acesso e janela de deploy.
 - **Critérios de aceite verificáveis**, em checklist, cobrindo também os **casos de erro** e não
   apenas o caminho feliz.
 - **Dependências** nomeadas pela chave do card (`Depende de SUC-35`).

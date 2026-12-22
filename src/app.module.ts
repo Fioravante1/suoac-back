@@ -16,6 +16,7 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { HashingModule } from './common/hashing/hashing.module';
 import { getLoggerConfig } from './common/logger/logger.config';
 import { CongregationEventStatusModule } from './congregation-event-status/congregation-event-status.module';
+import { CongregationTeamModule } from './congregation-team/congregation-team.module';
 import { CongregationsModule } from './congregations/congregations.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { EventDaysModule } from './event-days/event-days.module';
@@ -28,6 +29,7 @@ import { InvitationsModule } from './invitations/invitations.module';
 import { PassengersModule } from './passengers/passengers.module';
 import { PaymentsModule } from './payments/payments.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { RefundsModule } from './refunds/refunds.module';
 import { UsersModule } from './users/users.module';
 
 @Module({
@@ -46,6 +48,7 @@ import { UsersModule } from './users/users.module';
     EncryptionModule,
     CircuitsModule,
     CongregationEventStatusModule,
+    CongregationTeamModule,
     CongregationsModule,
     DashboardModule,
     EventsModule,
@@ -58,6 +61,7 @@ import { UsersModule } from './users/users.module';
     InvitationsModule,
     PassengersModule,
     PaymentsModule,
+    RefundsModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

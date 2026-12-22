@@ -15,6 +15,7 @@ function buildUserResponse(overrides: Partial<UserResponse> = {}): UserResponse 
     id: overrides.id ?? USER_ID,
     name: overrides.name ?? 'João Silva',
     email: overrides.email ?? 'joao@example.com',
+    phone: overrides.phone ?? null,
     role: overrides.role ?? 'CIRCUIT_COORDINATOR',
     isActive: overrides.isActive ?? true,
     mustChangePassword: overrides.mustChangePassword ?? false,
@@ -44,6 +45,8 @@ describe('UsersController', () => {
     serviceMock = {
       create: jest.fn(),
       findByCircuit: jest.fn(),
+      findMe: jest.fn(),
+      updateMe: jest.fn(),
       findOne: jest.fn(),
       update: jest.fn(),
       remove: jest.fn(),
@@ -159,6 +162,44 @@ describe('UsersController', () => {
       await expect(controller.update(USER_ID, { email: 'dup@example.com' }, buildUser())).rejects.toThrow(
         ConflictException,
       );
+    });
+  });
+
+  // ── findMe ────────────────────────────────────────────────────
+  describe('findMe', () => {
+    it('deve delegar a busca do próprio perfil ao service', async () => {
+      const expected = buildUserResponse({ phone: '11987654321' });
+      serviceMock.findMe.mockResolvedValue(expected);
+
+      const result = await controller.findMe(buildUser());
+
+      expect(result).toEqual(expected);
+      expect(serviceMock.findMe).toHaveBeenCalledWith(buildUser());
+    });
+
+    it('deve propagar NotFoundException do service', async () => {
+      serviceMock.findMe.mockRejectedValue(new NotFoundException('Usuario nao encontrado'));
+
+      await expect(controller.findMe(buildUser())).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  // ── updateMe ──────────────────────────────────────────────────
+  describe('updateMe', () => {
+    it('deve delegar a atualização do próprio perfil ao service', async () => {
+      const expected = buildUserResponse({ phone: '19998887766' });
+      serviceMock.updateMe.mockResolvedValue(expected);
+
+      const result = await controller.updateMe({ phone: '19998887766' }, buildUser());
+
+      expect(result).toEqual(expected);
+      expect(serviceMock.updateMe).toHaveBeenCalledWith({ phone: '19998887766' }, buildUser());
+    });
+
+    it('deve propagar NotFoundException do service', async () => {
+      serviceMock.updateMe.mockRejectedValue(new NotFoundException('Usuario nao encontrado'));
+
+      await expect(controller.updateMe({ phone: '19998887766' }, buildUser())).rejects.toThrow(NotFoundException);
     });
   });
 

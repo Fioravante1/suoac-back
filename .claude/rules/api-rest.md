@@ -70,11 +70,17 @@ Todas as respostas de sucesso devem seguir o padrão:
 Todas as respostas de erro devem seguir um padrão uniforme:
 
 ```json
-// POST /circuits → 400
+// POST /auth/circuit-signups → 400
 {
   "statusCode": 400,
-  "message": ["name must be a string", "city should not be empty"],
-  "error": "Bad Request"
+  "message": ["A senha deve conter ao menos uma letra maiúscula, uma minúscula, um número e um símbolo"],
+  "error": "Bad Request",
+  "fields": [
+    {
+      "field": "coordinator.password",
+      "message": "A senha deve conter ao menos uma letra maiúscula, uma minúscula, um número e um símbolo"
+    }
+  ]
 }
 
 // GET /circuits/:id → 404
@@ -84,6 +90,20 @@ Todas as respostas de erro devem seguir um padrão uniforme:
   "error": "Not Found"
 }
 ```
+
+O `400` do `ValidationPipe` global passa pela `validationExceptionFactory`
+(`src/common/validation/`) e traz:
+
+- `message`: `string[]` com a frase de cada restrição violada, inteira, sem o nome da propriedade pai
+  colado. O achatamento padrão do Nest respondia `coordinator.A senha deve...` em DTO aninhado
+  (SUC-61).
+- `fields`: `{ field, message }[]`, uma entrada por restrição, com o caminho completo do campo,
+  incluindo os índices de lista (`coordinator.password`, `congregations.0.name`). É o mesmo formato
+  de `fields` dos `409`/`422` com campo.
+
+O `400` de validação **não** traz `field` no singular: ele continua sendo só dos erros que um
+service aponta à mão. E2E que monta o `ValidationPipe` à mão passa a mesma `exceptionFactory`, para
+responder como a aplicação.
 
 ### Paginação
 

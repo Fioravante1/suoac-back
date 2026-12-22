@@ -21,6 +21,7 @@ import { paymentStatusFromAmounts } from '../common/money/payment-status.util';
 import { PdfService } from '../common/pdf/pdf.service';
 import { XlsxService } from '../common/xlsx/xlsx.service';
 import { CongregationEventStatusService } from '../congregation-event-status/congregation-event-status.service';
+import { assertCongregationParticipates, EVENT_PARTICIPATING_CONGREGATIONS } from '../events/event-participation.util';
 import { EventStatus, PaymentStatus, UserRole } from '../generated/prisma/enums';
 import { getEventTypeLabel } from '../events/event-type.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -164,7 +165,7 @@ export class PaymentsService {
   ): Promise<EventPaymentsResponse> {
     const event = await this.prisma.client.event.findUnique({
       where: { id: eventId },
-      select: { circuitId: true },
+      select: { circuitId: true, allCongregations: true, ...EVENT_PARTICIPATING_CONGREGATIONS },
     });
 
     if (!event) {
@@ -175,6 +176,10 @@ export class PaymentsService {
     checkCircuitOwnership(user, event.circuitId);
 
     const scope = await resolveCongregationScope(this.prisma, user, event.circuitId, query.congregationId);
+
+    if (scope) {
+      assertCongregationParticipates(event, scope);
+    }
 
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
@@ -221,7 +226,13 @@ export class PaymentsService {
   ): Promise<PaymentReceiptResult> {
     const event = await this.prisma.client.event.findUnique({
       where: { id: eventId },
-      select: { title: true, type: true, circuitId: true },
+      select: {
+        title: true,
+        type: true,
+        circuitId: true,
+        allCongregations: true,
+        ...EVENT_PARTICIPATING_CONGREGATIONS,
+      },
     });
 
     if (!event) {
@@ -252,6 +263,8 @@ export class PaymentsService {
     if (!congregation) {
       throw new NotFoundException('Congregação não encontrada');
     }
+
+    assertCongregationParticipates(event, scope);
 
     const [aggregate, requester, coordinator] = await Promise.all([
       this.prisma.client.payment.aggregate({
@@ -302,7 +315,7 @@ export class PaymentsService {
   ): Promise<ExportFileResult> {
     const event = await this.prisma.client.event.findUnique({
       where: { id: eventId },
-      select: { title: true, circuitId: true },
+      select: { title: true, circuitId: true, allCongregations: true, ...EVENT_PARTICIPATING_CONGREGATIONS },
     });
 
     if (!event || event.circuitId !== circuitId) {
@@ -313,6 +326,10 @@ export class PaymentsService {
     checkCircuitOwnership(user, event.circuitId);
 
     const scope = await resolveCongregationScope(this.prisma, user, event.circuitId, query.congregationId);
+
+    if (scope) {
+      assertCongregationParticipates(event, scope);
+    }
     const where = this.buildEventPaymentsWhere(eventId, scope);
 
     const total = await this.prisma.client.payment.count({ where });

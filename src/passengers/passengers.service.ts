@@ -8,7 +8,11 @@ import {
 } from '@nestjs/common';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
+import {
+  checkCircuitOwnership,
+  getUserCongregationIds,
+  isCircuitRole,
+} from '../common/authorization/circuit-ownership.util';
 import { EncryptionService } from '../common/encryption/encryption.service';
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { formatPhone } from '../common/phone/phone.util';
@@ -110,16 +114,12 @@ export class PassengersService {
   ): Promise<PaginatedResponse<PassengerResponse>> {
     checkCircuitOwnership(user, circuitId);
 
-    if (!isCircuitRole(user.role) && !user.congregationId) {
-      throw new ForbiddenException('Usuário de congregação sem congregação vinculada');
-    }
+    const effectiveCongregationId = this.resolveCircuitListCongregation(user, query.congregationId);
 
     await this.ensureCircuitExists(circuitId);
 
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-
-    const effectiveCongregationId = isCircuitRole(user.role) ? query.congregationId : user.congregationId!;
 
     const baseWhere = effectiveCongregationId
       ? { congregation: { id: effectiveCongregationId, circuitId } }
@@ -336,6 +336,23 @@ export class PassengersService {
         newValues: null,
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
+  }
+
+  private resolveCircuitListCongregation(user: JwtPayload, requestedCongregationId?: string): string | undefined {
+    if (isCircuitRole(user.role)) {
+      return requestedCongregationId;
+    }
+
+    const allowedIds = getUserCongregationIds(user);
+    if (allowedIds.length === 0) {
+      throw new ForbiddenException('Usuário de congregação sem congregação vinculada');
+    }
+
+    if (requestedCongregationId && allowedIds.includes(requestedCongregationId)) {
+      return requestedCongregationId;
+    }
+
+    return user.congregationId ?? allowedIds[0];
   }
 
   private normalizeRg(rg: string): string {

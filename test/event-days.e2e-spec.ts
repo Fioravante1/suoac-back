@@ -10,6 +10,7 @@ import { CircuitOwnershipGuard } from '../src/auth/guards/circuit-ownership.guar
 import { RolesGuard } from '../src/auth/guards/roles.guard';
 import type { JwtPayload } from '../src/auth/interfaces/jwt-payload.interface';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter';
+import { validationExceptionFactory } from '../src/common/validation/validation-exception.factory';
 import { EventDaysController } from '../src/event-days/event-days.controller';
 import { EventDaysService } from '../src/event-days/event-days.service';
 import { EventsController } from '../src/events/events.controller';
@@ -125,7 +126,14 @@ describe('Dias do evento: contrato HTTP e respostas de erro (e2e)', () => {
         req.user = currentUser;
         done();
       });
-    app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+        exceptionFactory: validationExceptionFactory,
+      }),
+    );
     app.useGlobalFilters(new AllExceptionsFilter());
     await app.init();
     await app.getHttpAdapter().getInstance().ready();

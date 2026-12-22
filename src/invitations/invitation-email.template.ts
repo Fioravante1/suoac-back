@@ -1,5 +1,5 @@
 import type { EmailMessage } from '../common/email/interfaces/email-message.interface';
-import type { InvitationDeclineReason } from '../generated/prisma/enums';
+import { UserRole, type InvitationDeclineReason } from '../generated/prisma/enums';
 
 const SUBJECT = 'Você foi convidado para o SUOAC';
 
@@ -13,11 +13,13 @@ export function buildInvitationEmail(
   invitedBy: string,
   congregation: string,
   link: string,
+  role?: UserRole,
 ): EmailMessage {
+  const rolePhrase = role === UserRole.CONGREGATION_ASSISTANT ? 'assistente da' : 'responsável pela';
   const text = [
     `Olá, ${name}.`,
     '',
-    `${invitedBy} convidou você para usar o SUOAC como responsável pela congregação ${congregation}.`,
+    `${invitedBy} convidou você para usar o SUOAC como ${rolePhrase} congregação ${congregation}.`,
     'Para concluir o seu cadastro, defina uma senha pelo link abaixo:',
     '',
     link,
@@ -29,7 +31,7 @@ export function buildInvitationEmail(
 
   const html = [
     `<p>Olá, ${escapeHtml(name)}.</p>`,
-    `<p>${escapeHtml(invitedBy)} convidou você para usar o SUOAC como responsável pela congregação <strong>${escapeHtml(congregation)}</strong>.</p>`,
+    `<p>${escapeHtml(invitedBy)} convidou você para usar o SUOAC como ${rolePhrase} congregação <strong>${escapeHtml(congregation)}</strong>.</p>`,
     '<p>Para concluir o seu cadastro, defina uma senha pelo link abaixo:</p>',
     `<p><a href="${escapeHtml(link)}">${escapeHtml(link)}</a></p>`,
     '<p>O convite vale por 7 dias.</p>',

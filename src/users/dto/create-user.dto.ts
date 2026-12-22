@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsEmail, IsEnum, IsString, IsUUID, Length, Matches, MaxLength } from 'class-validator';
+import { IsEmail, IsEnum, IsOptional, IsString, IsUUID, Length, Matches, MaxLength } from 'class-validator';
 import { toNormalizedEmail } from '../../common/validators/email.transform';
 import {
   PASSWORD_COMPLEXITY_MESSAGE,
@@ -8,6 +8,11 @@ import {
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
 } from '../../common/validators/password.constants';
+import {
+  PHONE_DIGITS_MESSAGE,
+  PHONE_DIGITS_REGEX,
+  toOptionalPhoneDigits,
+} from '../../common/validators/phone.constants';
 
 export const USER_ROLES = [
   'CIRCUIT_COORDINATOR',
@@ -36,4 +41,10 @@ export class CreateUserDto {
 
   @IsUUID()
   congregationId!: string;
+
+  @IsOptional()
+  @Transform(({ value }) => toOptionalPhoneDigits(value))
+  @IsString()
+  @Matches(PHONE_DIGITS_REGEX, { message: PHONE_DIGITS_MESSAGE })
+  phone?: string | null;
 }

@@ -104,6 +104,29 @@ export function compareMoney(
 }
 
 /**
+ * Calcula a porcentagem inteira arredondada (`0` a `100`) de `part` sobre `total`
+ * usando apenas centavos inteiros (sem ponto flutuante).
+ *
+ * Para valores parciais (`0 < part < total`), limita ao intervalo `[1, 99]` para
+ * não exibir `0%` quando já houve pagamento/devolução nem `100%` antes da quitação.
+ */
+export function percentageMoney(
+  part: MoneyLike | string | null | undefined,
+  total: MoneyLike | string | null | undefined,
+): number {
+  const partCents = toCents(part);
+  const totalCents = toCents(total);
+  if (totalCents <= 0 || partCents <= 0) {
+    return 0;
+  }
+  if (partCents >= totalCents) {
+    return 100;
+  }
+  const rounded = Math.floor((partCents * 100 + Math.floor(totalCents / 2)) / totalCents);
+  return Math.min(99, Math.max(1, rounded));
+}
+
+/**
  * Converte uma string monetária no formato `"NN.NN"` (saída de {@link formatMoney})
  * para o formato pt-BR de exibição (ex.: `"1500.00"` → `"1.500,00"`). Opera por
  * manipulação de string, sem converter para `number`, preservando a precisão já

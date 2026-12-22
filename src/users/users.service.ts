@@ -1,13 +1,14 @@
 import { ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { checkCircuitOwnership } from '../common/authorization/circuit-ownership.util';
+import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import { HashingService } from '../common/hashing/hashing.service';
 import { normalizeEmail } from '../common/validators/email.transform';
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import type { Prisma, User } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { CreateUserDto } from './dto/create-user.dto';
+import type { UpdateMyProfileDto } from './dto/update-my-profile.dto';
 import type { UpdateUserDto } from './dto/update-user.dto';
 import type { UserResponse } from './interfaces/user-response.interface';
 
@@ -33,10 +34,21 @@ export class UsersService {
       data: {
         name: dto.name,
         email,
+        phone: dto.phone ?? null,
         passwordHash,
         role: dto.role,
         circuitId,
         congregationId: dto.congregationId,
+        ...(dto.congregationId
+          ? {
+              congregations: {
+                create: {
+                  congregationId: dto.congregationId,
+                  role: dto.role,
+                },
+              },
+            }
+          : {}),
         // Senha definida pelo coordenador (não pelo próprio usuário) → troca obrigatória no 1º acesso.
         mustChangePassword: true,
       },
@@ -51,7 +63,7 @@ export class UsersService {
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: user.id }, 'Falha ao gravar audit log'));
 
-    return this.toUserResponse(user);
+    return this.toUserResponse(user, this.canViewPhone(caller, user.id));
   }
 
   async findByCircuit(
@@ -80,7 +92,7 @@ export class UsersService {
     ]);
 
     return {
-      data: data.map((u) => this.toUserResponse(u)),
+      data: data.map((u) => this.toUserResponse(u, this.canViewPhone(user, u.id))),
       meta: {
         total,
         page,
@@ -102,7 +114,65 @@ export class UsersService {
 
     checkCircuitOwnership(caller, user.circuitId);
 
-    return this.toUserResponse(user);
+    return this.toUserResponse(user, this.canViewPhone(caller, user.id));
+  }
+
+  async findMe(caller: JwtPayload): Promise<UserResponse> {
+    const user = await this.prisma.client.user.findUnique({
+      where: { id: caller.sub },
+    });
+
+    if (!user) {
+      this.logger.warn(`Usuario nao encontrado — id=${caller.sub}`);
+      throw new NotFoundException('Usuario nao encontrado');
+    }
+
+    return this.toUserResponse(user, true);
+  }
+
+  async updateMe(dto: UpdateMyProfileDto, caller: JwtPayload): Promise<UserResponse> {
+    const existing = await this.prisma.client.user.findUnique({
+      where: { id: caller.sub },
+    });
+
+    if (!existing) {
+      this.logger.warn(`Usuario nao encontrado — id=${caller.sub}`);
+      throw new NotFoundException('Usuario nao encontrado');
+    }
+
+    const nameChanged = dto.name !== undefined && dto.name !== existing.name;
+    const phoneChanged = dto.phone !== undefined && dto.phone !== existing.phone;
+
+    const data: Prisma.UserUpdateInput = {
+      ...(nameChanged && { name: dto.name }),
+      ...(phoneChanged && { phone: dto.phone }),
+    };
+
+    if (Object.keys(data).length === 0) {
+      return this.toUserResponse(existing, true);
+    }
+
+    const updated = await this.prisma.client.user.update({
+      where: { id: caller.sub },
+      data,
+    });
+
+    const oldValues: Record<string, unknown> = {
+      ...(nameChanged && { name: existing.name }),
+      ...(phoneChanged && { phone: existing.phone }),
+    };
+    const newValues: Record<string, unknown> = {
+      ...(nameChanged && { name: updated.name }),
+      ...(phoneChanged && { phone: updated.phone }),
+    };
+
+    this.logger.log(`Perfil atualizado pelo proprio usuario — id=${caller.sub}`);
+
+    void this.auditLogService
+      .log('UPDATE', 'User', caller.sub, caller.sub, { oldValues, newValues })
+      .catch((err: unknown) => this.logger.error({ err, entityId: caller.sub }, 'Falha ao gravar audit log'));
+
+    return this.toUserResponse(updated, true);
   }
 
   async update(id: string, dto: UpdateUserDto, caller: JwtPayload): Promise<UserResponse> {
@@ -120,22 +190,28 @@ export class UsersService {
 
     const passwordHash = dto.password ? await this.hashing.hash(dto.password) : undefined;
     const isPasswordReset = passwordHash !== undefined;
+    const congregationChanged = dto.congregationId !== undefined && dto.congregationId !== existing.congregationId;
+    const shouldRevokeSessions = isPasswordReset || congregationChanged;
 
     const updateUser = this.prisma.client.user.update({
       where: { id },
       data: {
         ...(dto.name !== undefined && { name: dto.name }),
         ...(email !== undefined && { email }),
+        ...(dto.phone !== undefined && { phone: dto.phone }),
         ...(passwordHash !== undefined && { passwordHash }),
         ...(dto.role !== undefined && { role: dto.role }),
         ...(dto.congregationId !== undefined && { congregationId: dto.congregationId }),
-        // Reset de senha por admin → força troca no próximo acesso e invalida sessões ativas
-        // (apaga as sessões abaixo para o usuário não renovar tokens com a flag desatualizada).
-        ...(isPasswordReset && { mustChangePassword: true, sessionVersion: { increment: 1 } }),
+        // Reset de senha por admin ou troca de congregação invalida sessões ativas
+        // (evita tokens com flag ou `congregationIds` desatualizados).
+        ...(isPasswordReset && { mustChangePassword: true }),
+        ...(shouldRevokeSessions && { sessionVersion: { increment: 1 } }),
       },
     });
 
-    const updated = isPasswordReset ? await this.updateAndRevokeSessions(updateUser, id) : await updateUser;
+    const updated = shouldRevokeSessions
+      ? await this.updateWithSideEffects(updateUser, existing, dto, isPasswordReset, congregationChanged)
+      : await updateUser;
 
     this.logger.log(`Usuario atualizado — id=${id}`);
 
@@ -146,21 +222,62 @@ export class UsersService {
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
 
-    return this.toUserResponse(updated);
+    return this.toUserResponse(updated, this.canViewPhone(caller, updated.id));
   }
 
   /**
-   * Grava o usuário e apaga todas as sessões dele na mesma transação, junto com os
-   * erros de senha atual (SUC-125): a senha temporária é a saída do bloqueio da troca.
+   * Grava o usuário e aplica efeitos colaterais na mesma transação: revoga sessões,
+   * limpa tentativas de senha (no reset) e sincroniza `user_congregations` quando a
+   * congregação primária muda (evitando manter acesso indevido à congregação antiga).
    */
-  private async updateAndRevokeSessions<T>(update: Prisma.PrismaPromise<T>, userId: string): Promise<T> {
-    const [updated] = await this.prisma.client.$transaction([
+  private async updateWithSideEffects<T>(
+    update: Prisma.PrismaPromise<T>,
+    existing: User,
+    dto: UpdateUserDto,
+    isPasswordReset: boolean,
+    congregationChanged: boolean,
+  ): Promise<T> {
+    const operations: Prisma.PrismaPromise<unknown>[] = [
       update,
-      this.prisma.client.session.deleteMany({ where: { userId } }),
-      this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId } }),
-    ]);
+      this.prisma.client.session.deleteMany({ where: { userId: existing.id } }),
+    ];
 
-    return updated;
+    if (isPasswordReset) {
+      operations.push(this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId: existing.id } }));
+    }
+
+    if (congregationChanged && existing.congregationId) {
+      operations.push(
+        this.prisma.client.userCongregation.deleteMany({
+          where: { userId: existing.id, congregationId: existing.congregationId },
+        }),
+      );
+    }
+
+    if (congregationChanged && dto.congregationId) {
+      operations.push(
+        this.prisma.client.userCongregation.upsert({
+          where: {
+            userId_congregationId: {
+              userId: existing.id,
+              congregationId: dto.congregationId,
+            },
+          },
+          create: {
+            userId: existing.id,
+            congregationId: dto.congregationId,
+            role: dto.role ?? existing.role,
+          },
+          update: {
+            role: dto.role ?? existing.role,
+          },
+        }),
+      );
+    }
+
+    const [updated] = await this.prisma.client.$transaction(operations);
+
+    return updated as T;
   }
 
   async remove(id: string, caller: JwtPayload): Promise<void> {
@@ -185,6 +302,7 @@ export class UsersService {
     id: string;
     name: string;
     email: string;
+    phone: string | null;
     passwordHash: string | null;
     role: string;
     isActive: boolean;
@@ -207,6 +325,7 @@ export class UsersService {
       id: user.id,
       name: user.name,
       email: user.email,
+      phone: user.phone,
       passwordHash: user.passwordHash,
       role: user.role,
       isActive: user.isActive,
@@ -228,7 +347,8 @@ export class UsersService {
       return null;
     }
 
-    return this.toUserResponse(user);
+    // Sem contexto de chamador, omite phone por padrão (fail-closed).
+    return this.toUserResponse(user, false);
   }
 
   // ── Private ────────────────────────────────────────────────────
@@ -288,22 +408,35 @@ export class UsersService {
     return user;
   }
 
-  private toUserResponse(user: {
-    id: string;
-    name: string;
-    email: string;
-    role: string;
-    isActive: boolean;
-    mustChangePassword: boolean;
-    circuitId: string;
-    congregationId: string | null;
-    createdAt: Date;
-    updatedAt: Date;
-  }): UserResponse {
+  /**
+   * Celular é dado pessoal: visível apenas ao próprio usuário e a papéis de circuito
+   * (`CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`) para contato operacional (SUC-62).
+   */
+  private canViewPhone(caller: JwtPayload, targetUserId: string): boolean {
+    return caller.sub === targetUserId || isCircuitRole(caller.role);
+  }
+
+  private toUserResponse(
+    user: {
+      id: string;
+      name: string;
+      email: string;
+      phone: string | null;
+      role: string;
+      isActive: boolean;
+      mustChangePassword: boolean;
+      circuitId: string;
+      congregationId: string | null;
+      createdAt: Date;
+      updatedAt: Date;
+    },
+    includePhone: boolean,
+  ): UserResponse {
     return {
       id: user.id,
       name: user.name,
       email: user.email,
+      phone: includePhone ? user.phone : null,
       role: user.role,
       isActive: user.isActive,
       mustChangePassword: user.mustChangePassword,

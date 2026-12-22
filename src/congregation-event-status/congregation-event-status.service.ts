@@ -12,6 +12,11 @@ import {
   checkCongregationPermission,
   isCircuitRole,
 } from '../common/authorization/circuit-ownership.util';
+import {
+  assertCongregationParticipates,
+  EVENT_PARTICIPATING_CONGREGATIONS,
+  extractParticipatingCongregationIds,
+} from '../events/event-participation.util';
 import { CongregationListStatus, EventStatus, UserRole } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
 import type { UpdateCongregationEventStatusDto } from './dto/update-congregation-event-status.dto';
@@ -27,7 +32,10 @@ export class CongregationEventStatusService {
   ) {}
 
   async findByEvent(eventId: string, user: JwtPayload): Promise<CongregationEventStatusResponse[]> {
-    const event = await this.prisma.client.event.findUnique({ where: { id: eventId } });
+    const event = await this.prisma.client.event.findUnique({
+      where: { id: eventId },
+      include: EVENT_PARTICIPATING_CONGREGATIONS,
+    });
 
     if (!event) {
       this.logger.warn(`Evento não encontrado — id=${eventId}`);
@@ -38,8 +46,13 @@ export class CongregationEventStatusService {
 
     this.logger.debug(`Listando status de congregações — eventId=${eventId}`);
 
+    const participatingIds = extractParticipatingCongregationIds(event);
     const congregations = await this.prisma.client.congregation.findMany({
-      where: { circuitId: event.circuitId, isActive: true },
+      where: {
+        circuitId: event.circuitId,
+        isActive: true,
+        ...(event.allCongregations === false && { id: { in: participatingIds } }),
+      },
       orderBy: { name: 'asc' },
     });
 
@@ -57,7 +70,10 @@ export class CongregationEventStatusService {
 
   /** Consulta individual sem expor listas de outras congregações. */
   async findOne(eventId: string, congregationId: string, user: JwtPayload): Promise<CongregationEventStatusResponse> {
-    const event = await this.prisma.client.event.findUnique({ where: { id: eventId } });
+    const event = await this.prisma.client.event.findUnique({
+      where: { id: eventId },
+      include: EVENT_PARTICIPATING_CONGREGATIONS,
+    });
 
     if (!event) {
       this.logger.warn(`Evento não encontrado para consulta da lista — eventId=${eventId}`);
@@ -84,6 +100,8 @@ export class CongregationEventStatusService {
       throw new NotFoundException('Congregação não encontrada ou não pertence a este circuito');
     }
 
+    assertCongregationParticipates(event, congregationId);
+
     const status = await this.prisma.client.congregationEventStatus.findUnique({
       where: { congregationId_eventId: { congregationId, eventId } },
     });
@@ -99,7 +117,10 @@ export class CongregationEventStatusService {
     user: JwtPayload,
     dto: UpdateCongregationEventStatusDto,
   ): Promise<CongregationEventStatusResponse> {
-    const event = await this.prisma.client.event.findUnique({ where: { id: eventId } });
+    const event = await this.prisma.client.event.findUnique({
+      where: { id: eventId },
+      include: EVENT_PARTICIPATING_CONGREGATIONS,
+    });
 
     if (!event) {
       this.logger.warn(`Evento não encontrado — id=${eventId}`);
@@ -107,7 +128,13 @@ export class CongregationEventStatusService {
     }
 
     checkCircuitOwnership(user, event.circuitId);
-    this.ensureEventOpen(event.status);
+
+    if (user.role === UserRole.CONGREGATION_ASSISTANT) {
+      throw new ForbiddenException(
+        'Apenas o coordenador do arranjo de ônibus na congregação ou o circuito pode finalizar ou reabrir a lista',
+      );
+    }
+    checkCongregationPermission(user, congregationId, 'lista');
 
     const congregation = await this.prisma.client.congregation.findFirst({
       where: { id: congregationId, circuitId: event.circuitId, isActive: true },
@@ -118,12 +145,8 @@ export class CongregationEventStatusService {
       throw new NotFoundException('Congregação não encontrada ou não pertence a este circuito');
     }
 
-    if (user.role === UserRole.CONGREGATION_ASSISTANT) {
-      throw new ForbiddenException(
-        'Apenas o coordenador do arranjo de ônibus na congregação ou o circuito pode finalizar ou reabrir a lista',
-      );
-    }
-    checkCongregationPermission(user, congregationId, 'lista');
+    assertCongregationParticipates(event, congregationId);
+    this.ensureEventOpen(event.status);
 
     const currentStatus = await this.prisma.client.congregationEventStatus.findUnique({
       where: { congregationId_eventId: { congregationId, eventId } },

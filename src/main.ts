@@ -6,6 +6,8 @@ import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
+import { buildRateLimitKeyGenerator } from './common/rate-limit/rate-limit-key.util';
+import { validationExceptionFactory } from './common/validation/validation-exception.factory';
 
 function buildCorsOrigin(env: string | undefined): boolean | RegExp | string[] {
   if (!env || env === 'development') {
@@ -44,10 +46,12 @@ async function bootstrap(): Promise<void> {
   // Helmet — security headers
   await app.register(helmet, { contentSecurityPolicy: isProduction });
 
-  // Rate limiting global
+  // Rate limiting global — chaveia por `bff:<X-Client-IP>` quando o BFF se autentica
+  // com `X-BFF-Secret`, ou cai em `ip:<request.ip>` para chamadas diretas (SUC-47).
+  const keyGenerator = buildRateLimitKeyGenerator(process.env.BFF_SECRET);
   const parsedRateLimit = parseInt(process.env.RATE_LIMIT_MAX ?? '100', 10);
   const rateLimitMax = Number.isInteger(parsedRateLimit) && parsedRateLimit > 0 ? parsedRateLimit : 100;
-  await app.register(rateLimit, { max: rateLimitMax, timeWindow: '1 minute' });
+  await app.register(rateLimit, { max: rateLimitMax, timeWindow: '1 minute', keyGenerator });
 
   // Rate limiting reforçado para rotas de autenticação (anti brute-force / credential stuffing).
   // O limiter estrito roda em um hook onRequest global (antes dos hooks por rota), marca o request
@@ -56,7 +60,7 @@ async function bootstrap(): Promise<void> {
   const parsedAuthRateLimit = parseInt(process.env.AUTH_RATE_LIMIT_MAX ?? '10', 10);
   const authRateLimitMax = Number.isInteger(parsedAuthRateLimit) && parsedAuthRateLimit > 0 ? parsedAuthRateLimit : 10;
   const fastifyInstance = app.getHttpAdapter().getInstance();
-  const authRateLimiter = fastifyInstance.rateLimit({ max: authRateLimitMax, timeWindow: '1 minute' });
+  const authRateLimiter = fastifyInstance.rateLimit({ max: authRateLimitMax, timeWindow: '1 minute', keyGenerator });
   // As rotas de recuperação de senha ficam de fora de propósito: o frontend é um
   // BFF e chama a API pelo próprio servidor, então toda solicitação chega pelo
   // mesmo IP. Um limite de 10/min ali bloquearia usuários legítimos uns pelos
@@ -73,12 +77,14 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  // Pipe global: valida automaticamente todo request body contra o DTO.
+  // Pipe global: valida automaticamente todo request body contra o DTO. A
+  // `exceptionFactory` separa o caminho do campo da frase (SUC-61).
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
       forbidNonWhitelisted: true,
       transform: true,
+      exceptionFactory: validationExceptionFactory,
     }),
   );
 

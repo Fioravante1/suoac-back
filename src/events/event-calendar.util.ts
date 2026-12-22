@@ -83,3 +83,26 @@ export function startOfTodayInEventTimezone(now: Date): Date {
 export function notEndedEventWhere(todayStart: Date): Prisma.EventWhereInput {
   return { eventDays: { some: { date: { gte: todayStart } } } };
 }
+
+/**
+ * Subtrai `years` anos de calendario de um instante UTC, preservando hora/minuto/segundo
+ * e ajustando 29/02 para 28/02 quando o ano de destino nao e bissexto.
+ */
+export function subtractCalendarYears(date: Date, years: number): Date {
+  const targetYear = date.getUTCFullYear() - years;
+  const month = date.getUTCMonth();
+  const maxDayInTargetMonth = new Date(Date.UTC(targetYear, month + 1, 0)).getUTCDate();
+  const day = Math.min(date.getUTCDate(), maxDayInTargetMonth);
+
+  return new Date(
+    Date.UTC(
+      targetYear,
+      month,
+      day,
+      date.getUTCHours(),
+      date.getUTCMinutes(),
+      date.getUTCSeconds(),
+      date.getUTCMilliseconds(),
+    ),
+  );
+}

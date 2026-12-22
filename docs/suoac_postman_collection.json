@@ -1203,6 +1203,51 @@
       "name": "Users",
       "item": [
         {
+          "name": "Get My Profile",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update My Profile",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Marcos Oliveira\",\n  \"phone\": \"(11) 98765-4321\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/users/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "users",
+                "me"
+              ]
+            }
+          },
+          "response": []
+        },
+        {
           "name": "Create User",
           "request": {
             "method": "POST",
@@ -2165,6 +2210,249 @@
       ]
     },
     {
+      "name": "Congregation Team",
+      "item": [
+        {
+          "name": "Get Congregation Team",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team"
+              ]
+            },
+            "description": "Consulta a equipe da própria congregação (coordenador, assistente ativo e convite pendente). Restrito a CONGREGATION_COORDINATOR."
+          },
+          "response": []
+        },
+        {
+          "name": "Promote Assistant",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Paulo Lima\",\n  \"email\": \"paulo.lima@email.com\",\n  \"phone\": \"(19) 99812-3344\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team/assistant",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team",
+                "assistant"
+              ]
+            },
+            "description": "Envia convite de acesso para promover um assistente na própria congregação (limite de 1 assistente ativo ou convite pendente)."
+          },
+          "response": []
+        },
+        {
+          "name": "Resend Assistant Invitation",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team/assistant/invitation/resend",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team",
+                "assistant",
+                "invitation",
+                "resend"
+              ]
+            },
+            "description": "Reenvia o convite pendente de assistente com novo token e validade."
+          },
+          "response": []
+        },
+        {
+          "name": "Revoke Assistant Invitation",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team/assistant/invitation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team",
+                "assistant",
+                "invitation"
+              ]
+            },
+            "description": "Cancela/revoga o convite pendente de assistente."
+          },
+          "response": []
+        },
+        {
+          "name": "Remove Assistant Access",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team/assistant",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team",
+                "assistant"
+              ]
+            },
+            "description": "Desativa o assistente ativo da própria congregação e derruba suas sessões."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Refunds",
+      "item": [
+        {
+          "name": "Get Event Refunds Summary",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/refunds/summary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "refunds",
+                "summary"
+              ]
+            },
+            "description": "Resumo de devoluções por congregação de um evento cancelado. Papéis da congregação veem apenas a própria congregação. Evento não cancelado → 422."
+          },
+          "response": []
+        },
+        {
+          "name": "List Event Refunds",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/refunds",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "refunds"
+              ]
+            },
+            "description": "Lista lançamentos de devolução do evento cancelado (filtro opcional ?congregationId=<uuid>)."
+          },
+          "response": []
+        },
+        {
+          "name": "Create Refund",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"congregationId\": \"{{congregationId}}\",\n  \"amount\": 120.00,\n  \"refundedAt\": \"2026-10-10T12:00:00Z\",\n  \"observations\": \"Devolução parcial via Pix\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/refunds",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "refunds"
+              ]
+            },
+            "description": "Registra uma devolução para a congregação em evento cancelado. Recusa 422 se evento não cancelado, data futura ou valor acima do saldo pendente."
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Refund",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/refunds/{{refundId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "refunds",
+                "{{refundId}}"
+              ]
+            },
+            "description": "Estorna/remove um lançamento de devolução (204 No Content)."
+          },
+          "response": []
+        },
+        {
+          "name": "Export Event Refunds",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/events/{{eventId}}/refunds/export?format=xlsx",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                "{{eventId}}",
+                "refunds",
+                "export"
+              ],
+              "query": [
+                {
+                  "key": "format",
+                  "value": "xlsx",
+                  "description": "xlsx (default) | pdf"
+                }
+              ]
+            },
+            "description": "Exporta a lista consolidada de devoluções por congregação em XLSX ou PDF."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
       "name": "Expenses",
       "item": [
         {
@@ -2613,6 +2901,11 @@
     },
     {
       "key": "paymentId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "refundId",
       "value": "",
       "type": "string"
     }

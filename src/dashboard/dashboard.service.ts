@@ -1,12 +1,22 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { AuditLogService } from '../audit-log/audit-log.service';
-import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
+import {
+  checkCircuitOwnership,
+  getUserCongregationIds,
+  isCircuitRole,
+} from '../common/authorization/circuit-ownership.util';
 import { PDF_CONTENT_TYPE, XLSX_CONTENT_TYPE, type ExportFormat } from '../common/export/export.constants';
 import type { ExportFileResult, FinancialSummaryExportData } from '../common/export/financial-export.interface';
 import { addMoney, formatMoney, subtractMoney } from '../common/money/money.util';
 import { PdfService } from '../common/pdf/pdf.service';
 import { XlsxService } from '../common/xlsx/xlsx.service';
+import {
+  assertCongregationParticipates,
+  EVENT_PARTICIPATING_CONGREGATIONS,
+  type EventParticipationShape,
+  pickParticipatingCongregationId,
+} from '../events/event-participation.util';
 import type { Prisma } from '../generated/prisma/client';
 import { CongregationListStatus, EventStatus, PaymentStatus } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
@@ -42,7 +52,7 @@ export class DashboardService {
   async getDashboard(eventId: string, user: JwtPayload, congregationId?: string): Promise<DashboardResponse> {
     const event = await this.prisma.client.event.findUnique({
       where: { id: eventId },
-      include: { eventDays: { orderBy: { dayNumber: 'asc' } } },
+      include: { eventDays: { orderBy: { dayNumber: 'asc' } }, ...EVENT_PARTICIPATING_CONGREGATIONS },
     });
 
     if (!event) {
@@ -57,7 +67,7 @@ export class DashboardService {
       throw new NotFoundException('Evento não encontrado');
     }
 
-    const resolvedCongregationId = this.resolveCongregationId(user, congregationId);
+    const resolvedCongregationId = this.resolveCongregationId(user, event, congregationId);
 
     if (resolvedCongregationId) {
       return this.buildCongregationDashboard(event, resolvedCongregationId, eventId);
@@ -69,6 +79,7 @@ export class DashboardService {
   async getFinancialSummary(eventId: string, user: JwtPayload): Promise<FinancialSummaryResponse> {
     const event = await this.prisma.client.event.findUnique({
       where: { id: eventId },
+      include: EVENT_PARTICIPATING_CONGREGATIONS,
     });
 
     if (!event) {
@@ -83,7 +94,11 @@ export class DashboardService {
       throw new NotFoundException('Evento não encontrado');
     }
 
-    const congregationFilter = this.resolveCongregationFilter(user);
+    const congregationFilter = this.resolveCongregationFilter(user, event);
+
+    if (congregationFilter.congregationId) {
+      assertCongregationParticipates(event, congregationFilter.congregationId);
+    }
     const baseWhere = { eventId, ...congregationFilter };
 
     const [breakdown, congregationRows] = await Promise.all([
@@ -250,6 +265,8 @@ export class DashboardService {
       city: string | null;
       state: string | null;
       circuitId: string;
+      allCongregations?: boolean;
+      participatingCongregations?: ReadonlyArray<{ congregationId: string }>;
       eventDays: Array<{ id: string; date: Date; label: string; dayNumber: number; status: string }>;
     },
     congregationId: string,
@@ -263,6 +280,8 @@ export class DashboardService {
       this.logger.warn(`Congregação não encontrada — id=${congregationId}`);
       throw new NotFoundException('Congregação não encontrada');
     }
+
+    assertCongregationParticipates(event, congregationId);
 
     const where = { eventId, congregationId };
 
@@ -375,28 +394,40 @@ export class DashboardService {
     };
   }
 
-  private resolveCongregationId(user: JwtPayload, congregationId?: string): string | null {
+  private resolveCongregationId(
+    user: JwtPayload,
+    event: EventParticipationShape,
+    congregationId?: string,
+  ): string | null {
     if (isCircuitRole(user.role)) {
       return congregationId ?? null;
     }
 
-    if (!user.congregationId) {
+    const allowedIds = getUserCongregationIds(user);
+    const defaultId = user.congregationId ?? allowedIds[0];
+    if (!defaultId) {
       throw new ForbiddenException('Usuário de congregação sem congregação vinculada');
     }
 
-    return user.congregationId;
+    if (congregationId && allowedIds.includes(congregationId)) {
+      return congregationId;
+    }
+
+    return pickParticipatingCongregationId(event, allowedIds, user.congregationId) ?? defaultId;
   }
 
-  private resolveCongregationFilter(user: JwtPayload): { congregationId?: string } {
+  private resolveCongregationFilter(user: JwtPayload, event: EventParticipationShape): { congregationId?: string } {
     if (isCircuitRole(user.role)) {
       return {};
     }
 
-    if (!user.congregationId) {
+    const allowedIds = getUserCongregationIds(user);
+    if (allowedIds.length === 0) {
       throw new ForbiddenException('Usuário de congregação sem congregação vinculada');
     }
 
-    return { congregationId: user.congregationId };
+    const participatingId = pickParticipatingCongregationId(event, allowedIds, user.congregationId);
+    return { congregationId: participatingId ?? user.congregationId ?? allowedIds[0] };
   }
 
   private computeFinancialTotals(breakdown: BreakdownEntry[]): {

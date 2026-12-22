@@ -22,6 +22,12 @@ import type { TransitionEventStatusDto } from './dto/transition-event-status.dto
 import type { UpdateEventDto } from './dto/update-event.dto';
 import { addEventDays, countEventDays, MAX_OTHER_EVENT_DAYS, requiresEndDate, usesEndDate } from './event-type.util';
 import { endOfDayInEventTimezone, notEndedEventWhere, startOfTodayInEventTimezone } from './event-calendar.util';
+import {
+  buildParticipatingEventFilter,
+  EVENT_PARTICIPATING_CONGREGATIONS,
+  extractParticipatingCongregationIds,
+  userParticipatesInEvent,
+} from './event-participation.util';
 import type { EventResponse, EventWithDaysResponse } from './interfaces/event-response.interface';
 
 const VALID_TRANSITIONS: Record<string, string[]> = {
@@ -44,6 +50,8 @@ const EDITABLE_FIELDS_BY_STATUS: Record<string, string[]> = {
     'city',
     'state',
     'observations',
+    'allCongregations',
+    'congregationIds',
   ],
   OPEN: [
     'title',
@@ -55,6 +63,8 @@ const EDITABLE_FIELDS_BY_STATUS: Record<string, string[]> = {
     'city',
     'state',
     'observations',
+    'allCongregations',
+    'congregationIds',
   ],
   CLOSED: ['observations'],
   FINISHED: [],
@@ -74,7 +84,10 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 /** Os dias do evento na ordem em que acontecem: detalhe, listagem e evento atual usam a mesma. */
-const EVENT_CANCELLATION = { cancelledBy: { select: { id: true, name: true } } } as const satisfies Prisma.EventInclude;
+const EVENT_CANCELLATION = {
+  cancelledBy: { select: { id: true, name: true } },
+  ...EVENT_PARTICIPATING_CONGREGATIONS,
+} as const satisfies Prisma.EventInclude;
 const EVENT_DAYS_IN_ORDER = {
   ...EVENT_CANCELLATION,
   eventDays: { orderBy: { dayNumber: 'asc' } },
@@ -150,6 +163,8 @@ interface EventRecord {
   type: string;
   ticketPrice: unknown;
   status: string;
+  allCongregations?: boolean;
+  participatingCongregations?: ReadonlyArray<{ congregationId: string }>;
   registrationDeadline: Date;
   paymentDeadline: Date;
   publishedAt: Date | null;
@@ -199,6 +214,11 @@ export class EventsService {
     await this.ensureCircuitExists(circuitId);
 
     const days = dto.days ? this.buildExplicitDays(dto.type, dto.days) : this.generateDays(dto);
+    const participation = await this.resolveParticipationForCreate(
+      circuitId,
+      dto.allCongregations,
+      dto.congregationIds,
+    );
 
     const event = await this.prisma.client.event.create({
       data: {
@@ -206,6 +226,7 @@ export class EventsService {
         type: dto.type,
         ticketPrice: dto.ticketPrice,
         status: 'DRAFT',
+        allCongregations: participation.allCongregations,
         registrationDeadline: endOfDayInEventTimezone(dto.registrationDeadline),
         paymentDeadline: endOfDayInEventTimezone(dto.paymentDeadline),
         venue: dto.venue,
@@ -218,6 +239,11 @@ export class EventsService {
         eventDays: {
           create: days,
         },
+        ...(participation.congregationIds.length > 0 && {
+          participatingCongregations: {
+            create: participation.congregationIds.map((congregationId) => ({ congregationId })),
+          },
+        }),
       },
       include: EVENT_DAYS_IN_ORDER,
     });
@@ -261,12 +287,15 @@ export class EventsService {
       status: EventDayStatus.ACTIVE,
     }));
 
+    const duplicatedParticipation = await this.resolveParticipationForDuplicate(source);
+
     const duplicated = await this.prisma.client.event.create({
       data: {
         title: source.title,
         type: source.type,
         ticketPrice: source.ticketPrice,
         status: EventStatus.DRAFT,
+        allCongregations: duplicatedParticipation.allCongregations,
         registrationDeadline: source.registrationDeadline,
         paymentDeadline: source.paymentDeadline,
         venue: source.venue,
@@ -281,6 +310,11 @@ export class EventsService {
         cancelledAt: null,
         cancelledById: null,
         eventDays: { create: duplicatedDays },
+        ...(duplicatedParticipation.congregationIds.length > 0 && {
+          participatingCongregations: {
+            create: duplicatedParticipation.congregationIds.map((congregationId) => ({ congregationId })),
+          },
+        }),
       },
       include: EVENT_DAYS_IN_ORDER,
     });
@@ -313,9 +347,10 @@ export class EventsService {
       return { data: [], meta: { total: 0, page, limit, totalPages: 0 } };
     }
 
-    const where = {
+    const where: Prisma.EventWhereInput = {
       circuitId,
       ...(status ? { status } : isRestricted && { status: { not: EventStatus.DRAFT } }),
+      ...buildParticipatingEventFilter(user),
     };
 
     const [data, total] = await Promise.all([
@@ -364,15 +399,18 @@ export class EventsService {
     const todayStart = startOfTodayInEventTimezone(now);
     const canSeeDrafts = isCircuitRole(user.role);
 
+    const participationFilter = buildParticipatingEventFilter(user);
+    const statusOr: Prisma.EventWhereInput[] = [
+      { status: EventStatus.OPEN },
+      { status: EventStatus.CLOSED, ...notEndedEventWhere(todayStart) },
+      ...(canSeeDrafts ? [{ status: EventStatus.DRAFT }] : []),
+    ];
+    const hasParticipationFilter = Object.keys(participationFilter).length > 0;
+
     const candidates = await this.prisma.client.event.findMany({
-      where: {
-        circuitId,
-        OR: [
-          { status: EventStatus.OPEN },
-          { status: EventStatus.CLOSED, ...notEndedEventWhere(todayStart) },
-          ...(canSeeDrafts ? [{ status: EventStatus.DRAFT }] : []),
-        ],
-      },
+      where: hasParticipationFilter
+        ? { circuitId, AND: [{ OR: statusOr }, participationFilter] }
+        : { circuitId, OR: statusOr },
       include: EVENT_DAYS_IN_ORDER,
     });
 
@@ -401,6 +439,11 @@ export class EventsService {
 
     if (!isCircuitRole(user.role) && event.status === EventStatus.DRAFT) {
       this.logger.warn(`Acesso negado: Evento em DRAFT — id=${id}, role=${user.role}`);
+      throw new NotFoundException('Evento não encontrado');
+    }
+
+    if (!userParticipatesInEvent(event, user)) {
+      this.logger.warn(`Acesso negado: Congregação não participa do evento — id=${id}, role=${user.role}`);
       throw new NotFoundException('Evento não encontrado');
     }
 
@@ -458,23 +501,29 @@ export class EventsService {
       );
     }
 
-    const updated = await this.prisma.client.event.update({
-      where: { id },
-      data: {
-        ...(dto.title !== undefined && { title: dto.title }),
-        ...(dto.ticketPrice !== undefined && { ticketPrice: dto.ticketPrice }),
-        ...(dto.registrationDeadline !== undefined && {
-          registrationDeadline: endOfDayInEventTimezone(dto.registrationDeadline),
-        }),
-        ...(dto.paymentDeadline !== undefined && { paymentDeadline: endOfDayInEventTimezone(dto.paymentDeadline) }),
-        ...(dto.venue !== undefined && { venue: dto.venue }),
-        ...(dto.address !== undefined && { address: dto.address }),
-        ...(dto.city !== undefined && { city: dto.city }),
-        ...(dto.state !== undefined && { state: dto.state?.toUpperCase() ?? null }),
-        ...(dto.observations !== undefined && { observations: dto.observations }),
-      },
-      include: EVENT_CANCELLATION,
-    });
+    const isUpdatingParticipation = dto.allCongregations !== undefined || dto.congregationIds !== undefined;
+
+    const updateData: Prisma.EventUpdateInput = {
+      ...(dto.title !== undefined && { title: dto.title }),
+      ...(dto.ticketPrice !== undefined && { ticketPrice: dto.ticketPrice }),
+      ...(dto.registrationDeadline !== undefined && {
+        registrationDeadline: endOfDayInEventTimezone(dto.registrationDeadline),
+      }),
+      ...(dto.paymentDeadline !== undefined && { paymentDeadline: endOfDayInEventTimezone(dto.paymentDeadline) }),
+      ...(dto.venue !== undefined && { venue: dto.venue }),
+      ...(dto.address !== undefined && { address: dto.address }),
+      ...(dto.city !== undefined && { city: dto.city }),
+      ...(dto.state !== undefined && { state: dto.state?.toUpperCase() ?? null }),
+      ...(dto.observations !== undefined && { observations: dto.observations }),
+    };
+
+    const updated = isUpdatingParticipation
+      ? await this.updateWithParticipation(id, existing.status, updateData, dto.allCongregations, dto.congregationIds)
+      : await this.prisma.client.event.update({
+          where: { id },
+          data: updateData,
+          include: EVENT_CANCELLATION,
+        });
 
     this.logger.log(`Evento atualizado — id=${id}`);
     void this.auditLogService
@@ -489,7 +538,7 @@ export class EventsService {
   async transitionStatus(id: string, dto: TransitionEventStatusDto, user: JwtPayload): Promise<EventResponse> {
     const existing = await this.prisma.client.event.findUnique({
       where: { id },
-      include: { eventDays: true },
+      include: { eventDays: true, ...EVENT_PARTICIPATING_CONGREGATIONS },
     });
 
     if (!existing) {
@@ -509,6 +558,10 @@ export class EventsService {
 
     if (hasNoActiveDays) {
       throw new UnprocessableEntityException('O evento deve ter pelo menos 1 dia ativo para ser aberto');
+    }
+
+    if (isOpeningEvent && existing.allCongregations === false) {
+      await this.ensureHasActiveParticipant(existing);
     }
 
     // Reabrir depois do prazo não dura: o ciclo de vida encerraria de novo na hora seguinte, e o
@@ -722,6 +775,8 @@ export class EventsService {
       type: event.type,
       ticketPrice: String(event.ticketPrice),
       status: event.status,
+      allCongregations: event.allCongregations ?? true,
+      congregationIds: extractParticipatingCongregationIds(event),
       registrationDeadline: event.registrationDeadline,
       paymentDeadline: event.paymentDeadline,
       publishedAt: event.publishedAt,
@@ -759,6 +814,222 @@ export class EventsService {
       status: day.status,
       eventId: day.eventId,
     };
+  }
+
+  private async resolveParticipationForCreate(
+    circuitId: string,
+    allCongregationsInput?: boolean,
+    congregationIdsInput?: string[],
+  ): Promise<{ allCongregations: boolean; congregationIds: string[] }> {
+    const uniqueIds = congregationIdsInput ? [...new Set(congregationIdsInput)] : [];
+
+    if (allCongregationsInput === true && uniqueIds.length > 0) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'Não informe congregationIds quando todas as congregações participam', {
+          field: 'congregationIds',
+          code: EVENT_ERROR_CODES.CONGREGATIONS_CONFLICT,
+        }),
+      );
+    }
+
+    const hasCongregationIds = congregationIdsInput !== undefined;
+    const allCongregations = allCongregationsInput ?? !hasCongregationIds;
+
+    if (allCongregations) {
+      return { allCongregations: true, congregationIds: [] };
+    }
+
+    if (uniqueIds.length === 0) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'Selecione ao menos uma congregação participante', {
+          field: 'congregationIds',
+          code: EVENT_ERROR_CODES.CONGREGATIONS_REQUIRED,
+        }),
+      );
+    }
+
+    await this.ensureActiveCircuitCongregations(circuitId, uniqueIds);
+    return { allCongregations: false, congregationIds: uniqueIds };
+  }
+
+  private async resolveParticipationForDuplicate(
+    source: EventRecord,
+  ): Promise<{ allCongregations: boolean; congregationIds: string[] }> {
+    if (source.allCongregations !== false) {
+      return { allCongregations: true, congregationIds: [] };
+    }
+
+    const sourceIds = extractParticipatingCongregationIds(source);
+    if (sourceIds.length === 0) {
+      return { allCongregations: true, congregationIds: [] };
+    }
+
+    const active = await this.prisma.client.congregation.findMany({
+      where: { id: { in: sourceIds }, circuitId: source.circuitId, isActive: true },
+      select: { id: true },
+    });
+
+    if (active.length === 0) {
+      this.logger.warn(
+        `Nenhuma congregação participante ativa ao duplicar evento — sourceId=${source.id}; usando todas as congregações`,
+      );
+      return { allCongregations: true, congregationIds: [] };
+    }
+
+    return { allCongregations: false, congregationIds: active.map((c) => c.id) };
+  }
+
+  private async ensureHasActiveParticipant(
+    existing: Pick<EventRecord, 'circuitId' | 'allCongregations' | 'participatingCongregations'>,
+  ): Promise<void> {
+    const participantIds = extractParticipatingCongregationIds(existing);
+
+    if (participantIds.length === 0) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'O evento deve ter pelo menos 1 congregação ativa participante para ser aberto', {
+          field: 'congregationIds',
+          code: EVENT_ERROR_CODES.CONGREGATIONS_REQUIRED,
+        }),
+      );
+    }
+
+    const activeCount = await this.prisma.client.congregation.count({
+      where: { id: { in: participantIds }, circuitId: existing.circuitId, isActive: true },
+    });
+
+    if (activeCount === 0) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'O evento deve ter pelo menos 1 congregação ativa participante para ser aberto', {
+          field: 'congregationIds',
+          code: EVENT_ERROR_CODES.CONGREGATIONS_REQUIRED,
+        }),
+      );
+    }
+  }
+
+  private async resolveParticipationForUpdate(
+    tx: Prisma.TransactionClient,
+    existing: EventRecord,
+    allCongregationsInput?: boolean,
+    congregationIdsInput?: string[],
+  ): Promise<{ allCongregations: boolean; congregationIds: string[] }> {
+    const uniqueInputIds = congregationIdsInput ? [...new Set(congregationIdsInput)] : undefined;
+
+    if (allCongregationsInput === true && uniqueInputIds && uniqueInputIds.length > 0) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'Não informe congregationIds quando todas as congregações participam', {
+          field: 'congregationIds',
+          code: EVENT_ERROR_CODES.CONGREGATIONS_CONFLICT,
+        }),
+      );
+    }
+
+    const currentAll = existing.allCongregations ?? true;
+    const nextAll = allCongregationsInput ?? (uniqueInputIds !== undefined ? false : currentAll);
+
+    if (nextAll) {
+      return { allCongregations: true, congregationIds: [] };
+    }
+
+    const targetIds = uniqueInputIds ?? extractParticipatingCongregationIds(existing);
+
+    if (targetIds.length === 0) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'Selecione ao menos uma congregação participante', {
+          field: 'congregationIds',
+          code: EVENT_ERROR_CODES.CONGREGATIONS_REQUIRED,
+        }),
+      );
+    }
+
+    await this.ensureActiveCircuitCongregations(existing.circuitId, targetIds, tx);
+
+    const enrolledOutside = await tx.eventPassenger.findMany({
+      where: { eventId: existing.id, congregationId: { notIn: targetIds } },
+      select: { congregationId: true },
+      distinct: ['congregationId'],
+    });
+
+    if (enrolledOutside.length > 0) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'Não é possível remover congregações que já possuem passageiros inscritos neste evento', {
+          field: 'congregationIds',
+          code: EVENT_ERROR_CODES.CONGREGATION_HAS_ENROLLMENTS,
+        }),
+      );
+    }
+
+    return { allCongregations: false, congregationIds: targetIds };
+  }
+
+  /**
+   * Trava a linha do evento (`FOR UPDATE`) antes de revalidar status, congregações ativas e
+   * passageiros inscritos, evitando corrida com inscrições concorrentes ou fechamento do evento.
+   */
+  private async updateWithParticipation(
+    eventId: string,
+    expectedStatus: string,
+    updateData: Prisma.EventUpdateInput,
+    allCongregationsInput?: boolean,
+    congregationIdsInput?: string[],
+  ): Promise<EventRecord> {
+    return this.prisma.client.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM events WHERE id = ${eventId}::uuid FOR UPDATE`;
+
+      const locked = await tx.event.findUnique({ where: { id: eventId }, include: EVENT_CANCELLATION });
+
+      if (!locked) {
+        throw new NotFoundException('Evento não encontrado');
+      }
+
+      if (locked.status !== expectedStatus) {
+        throw new ConflictException('O status do evento mudou nesse meio-tempo. Confira o evento e tente de novo.');
+      }
+
+      const participation = await this.resolveParticipationForUpdate(
+        tx,
+        locked,
+        allCongregationsInput,
+        congregationIdsInput,
+      );
+
+      await tx.eventCongregation.deleteMany({ where: { eventId } });
+
+      if (!participation.allCongregations) {
+        await tx.eventCongregation.createMany({
+          data: participation.congregationIds.map((congregationId) => ({ eventId, congregationId })),
+        });
+        await tx.congregationEventStatus.deleteMany({
+          where: { eventId, congregationId: { notIn: participation.congregationIds } },
+        });
+      }
+
+      return tx.event.update({
+        where: { id: eventId },
+        data: { ...updateData, allCongregations: participation.allCongregations },
+        include: EVENT_CANCELLATION,
+      });
+    });
+  }
+
+  private async ensureActiveCircuitCongregations(
+    circuitId: string,
+    congregationIds: string[],
+    client: Pick<Prisma.TransactionClient, 'congregation'> = this.prisma.client,
+  ): Promise<void> {
+    const found = await client.congregation.findMany({
+      where: { id: { in: congregationIds }, circuitId, isActive: true },
+      select: { id: true },
+    });
+
+    if (found.length !== congregationIds.length) {
+      throw new UnprocessableEntityException(
+        fieldErrorBody(422, 'Uma ou mais congregações não pertencem a este circuito ou estão inativas', {
+          field: 'congregationIds',
+          code: EVENT_ERROR_CODES.CONGREGATION_INVALID,
+        }),
+      );
+    }
   }
 
   private async ensureCircuitExists(circuitId: string): Promise<void> {

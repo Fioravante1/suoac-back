@@ -55,6 +55,24 @@ Testes end-to-end verificam o **fluxo completo** da aplicação: HTTP request �
 - **Execução:** Rodar com `--runInBand` para evitar race conditions e esgotamento do pool de conexões.
 - **Escopo:** Limitar E2E aos fluxos críticos: autenticação, CRUD principal, fluxos de pagamento. Lógica complexa deve ser coberta por testes unitários.
 
+### Testes HTTP de contrato de erro (obrigatório)
+
+Testes unitários de service ou controller isolado **não** passam pelo pipeline HTTP do NestJS —
+guards, `ValidationPipe` e o filtro global (`AllExceptionsFilter`) podem descartar campos extras
+(como `code` ou `retryAfter`), alterar o status ou mudar o formato do corpo sem que nenhum `.spec.ts`
+isolado perceba.
+
+- **Definição de pronto:** todo endpoint criado ou alterado cujo bloco **Contrato** documente
+  respostas de erro exige um **teste HTTP real** passando pelo pipeline completo (guards, pipes de
+  validação e `AllExceptionsFilter`) que valide o status HTTP e o corpo exato de **cada** resposta
+  de erro documentada.
+- **Onde escrever:** em um teste E2E (`test/*.e2e-spec.ts`) quando o fluxo já exercita o banco, ou
+  em um teste HTTP de integração (`*.http-contract.spec.ts` / `*.spec.ts`) usando
+  `createHttpContractApp` (`src/common/http-testing/create-http-contract-app.ts`), que monta
+  `FastifyAdapter` + `AllExceptionsFilter` + `ValidationPipe` reais sem Docker para rodar como
+  portão automático dentro do `npm run check` (ver `src/common/filters/http-error-contract.spec.ts`
+  e `src/auth/auth.http-contract.spec.ts`).
+
 ### Repetição em testes: o que extrair e o que manter
 
 Teste não segue DRY da mesma forma que código de produção. O corpo de um teste precisa contar a
