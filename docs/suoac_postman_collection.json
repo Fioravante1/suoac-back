@@ -1232,7 +1232,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"phone\": \"(11) 98765-4321\"\n}"
+              "raw": "{\n  \"name\": \"Marcos Oliveira\",\n  \"phone\": \"(11) 98765-4321\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/users/me",

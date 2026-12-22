@@ -144,6 +144,7 @@ describe('UsersService', () => {
   let service: UsersService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
   let hashingMock: jest.Mocked<HashingService>;
+  let auditLogMock: { log: jest.Mock };
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
@@ -153,13 +154,14 @@ describe('UsersService', () => {
       verify: jest.fn().mockResolvedValue(true),
       needsRehash: jest.fn().mockReturnValue(false),
     } as unknown as jest.Mocked<HashingService>;
+    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
 
     const module = await Test.createTestingModule({
       providers: [
         UsersService,
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: HashingService, useValue: hashingMock },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditLogService, useValue: auditLogMock },
       ],
     }).compile();
 
@@ -664,6 +666,42 @@ describe('UsersService', () => {
       });
     });
 
+    it('deve atualizar apenas name em updateMe sem tocar em phone', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ name: 'Marcos Oliveira', phone: '11911112222' }));
+      prismaMock.user.update.mockResolvedValue(buildUserRaw({ name: 'Marcos A. Oliveira', phone: '11911112222' }));
+
+      const updated = await service.updateMe({ name: 'Marcos A. Oliveira' }, buildCaller());
+
+      expect(updated.name).toBe('Marcos A. Oliveira');
+      expect(updated.phone).toBe('11911112222');
+      expect(prismaMock.user.update).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        data: { name: 'Marcos A. Oliveira' },
+      });
+      expect(auditLogMock.log).toHaveBeenCalledWith('UPDATE', 'User', USER_ID, USER_ID, {
+        oldValues: { name: 'Marcos Oliveira' },
+        newValues: { name: 'Marcos A. Oliveira' },
+      });
+    });
+
+    it('deve atualizar name e phone juntos em updateMe', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ name: 'Marcos Oliveira', phone: '11911112222' }));
+      prismaMock.user.update.mockResolvedValue(buildUserRaw({ name: 'Marcos Silva', phone: null }));
+
+      const updated = await service.updateMe({ name: 'Marcos Silva', phone: null }, buildCaller());
+
+      expect(updated.name).toBe('Marcos Silva');
+      expect(updated.phone).toBeNull();
+      expect(prismaMock.user.update).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        data: { name: 'Marcos Silva', phone: null },
+      });
+      expect(auditLogMock.log).toHaveBeenCalledWith('UPDATE', 'User', USER_ID, USER_ID, {
+        oldValues: { name: 'Marcos Oliveira', phone: '11911112222' },
+        newValues: { name: 'Marcos Silva', phone: null },
+      });
+    });
+
     it('deve limpar phone em updateMe quando recebe null', async () => {
       prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ phone: '11911112222' }));
       prismaMock.user.update.mockResolvedValue(buildUserRaw({ phone: null }));
@@ -691,6 +729,25 @@ describe('UsersService', () => {
 
       expect(result.phone).toBe('11911112222');
       expect(prismaMock.user.update).not.toHaveBeenCalled();
+    });
+
+    it('não deve gravar nem auditar campos inalterados em updateMe', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ name: 'Marcos Oliveira', phone: '11911112222' }));
+      prismaMock.user.update.mockResolvedValue(buildUserRaw({ name: 'Marcos Oliveira', phone: '19998887766' }));
+
+      await service.updateMe({ name: 'Marcos Oliveira', phone: '11911112222' }, buildCaller());
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+      expect(auditLogMock.log).not.toHaveBeenCalled();
+
+      await service.updateMe({ name: 'Marcos Oliveira', phone: '19998887766' }, buildCaller());
+      expect(prismaMock.user.update).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        data: { phone: '19998887766' },
+      });
+      expect(auditLogMock.log).toHaveBeenCalledWith('UPDATE', 'User', USER_ID, USER_ID, {
+        oldValues: { phone: '11911112222' },
+        newValues: { phone: '19998887766' },
+      });
     });
 
     it('deve gravar phone em create e alterar/limpar em update', async () => {
