@@ -127,13 +127,27 @@ describe('Celular do coordenador e perfil próprio (e2e)', () => {
     expect((meBefore.body as UserResponse).id).toBe(congCoordId);
     expect((meBefore.body as UserResponse).phone).toBe('11933334444');
 
-    // Atualiza com máscara -> normaliza para dígitos
+    // Atualiza nome e celular com máscara -> apara nome e normaliza celular para dígitos
     const updated = await request(ctx.app.getHttpServer())
       .patch('/users/me')
       .set('Authorization', `Bearer ${congCoordToken}`)
-      .send({ phone: '(19) 99888-7766' })
+      .send({ name: '  Ana Paula Souza  ', phone: '(19) 99888-7766' })
       .expect(200);
+    expect((updated.body as UserResponse).name).toBe('Ana Paula Souza');
     expect((updated.body as UserResponse).phone).toBe('19998887766');
+
+    // Nome inválido (vazio ou null) -> 400
+    await request(ctx.app.getHttpServer())
+      .patch('/users/me')
+      .set('Authorization', `Bearer ${congCoordToken}`)
+      .send({ name: '   ' })
+      .expect(400);
+
+    await request(ctx.app.getHttpServer())
+      .patch('/users/me')
+      .set('Authorization', `Bearer ${congCoordToken}`)
+      .send({ name: null })
+      .expect(400);
 
     // Formato inválido -> 400
     await request(ctx.app.getHttpServer())
