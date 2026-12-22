@@ -140,22 +140,36 @@ export class UsersService {
       throw new NotFoundException('Usuario nao encontrado');
     }
 
-    if (dto.phone === undefined) {
+    const nameChanged = dto.name !== undefined && dto.name !== existing.name;
+    const phoneChanged = dto.phone !== undefined && dto.phone !== existing.phone;
+
+    const data: Prisma.UserUpdateInput = {
+      ...(nameChanged && { name: dto.name }),
+      ...(phoneChanged && { phone: dto.phone }),
+    };
+
+    if (Object.keys(data).length === 0) {
       return this.toUserResponse(existing, true);
     }
 
     const updated = await this.prisma.client.user.update({
       where: { id: caller.sub },
-      data: { phone: dto.phone },
+      data,
     });
+
+    const oldValues: Record<string, unknown> = {
+      ...(nameChanged && { name: existing.name }),
+      ...(phoneChanged && { phone: existing.phone }),
+    };
+    const newValues: Record<string, unknown> = {
+      ...(nameChanged && { name: updated.name }),
+      ...(phoneChanged && { phone: updated.phone }),
+    };
 
     this.logger.log(`Perfil atualizado pelo proprio usuario — id=${caller.sub}`);
 
     void this.auditLogService
-      .log('UPDATE', 'User', caller.sub, caller.sub, {
-        oldValues: { phone: existing.phone },
-        newValues: { phone: updated.phone },
-      })
+      .log('UPDATE', 'User', caller.sub, caller.sub, { oldValues, newValues })
       .catch((err: unknown) => this.logger.error({ err, entityId: caller.sub }, 'Falha ao gravar audit log'));
 
     return this.toUserResponse(updated, true);
