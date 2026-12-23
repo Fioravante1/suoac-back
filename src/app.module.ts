@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { APP_FILTER, APP_GUARD } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { ScheduleModule } from '@nestjs/schedule';
 import { LoggerModule } from 'nestjs-pino';
 import { AuditLogModule } from './audit-log/audit-log.module';
@@ -16,6 +16,7 @@ import { validateEnv } from './common/config/env.validation';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { HashingModule } from './common/hashing/hashing.module';
 import { getLoggerConfig } from './common/logger/logger.config';
+import { NullCharacterPipe } from './common/validation/null-character.pipe';
 import { CongregationEventStatusModule } from './congregation-event-status/congregation-event-status.module';
 import { CongregationTeamModule } from './congregation-team/congregation-team.module';
 import { CongregationsModule } from './congregations/congregations.module';
@@ -67,6 +68,7 @@ import { UsersModule } from './users/users.module';
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
+    { provide: APP_PIPE, useClass: NullCharacterPipe },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     { provide: APP_GUARD, useClass: CircuitOwnershipGuard },

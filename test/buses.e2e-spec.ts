@@ -141,4 +141,14 @@ describe('Ônibus por dia do evento (e2e)', () => {
     ]);
     await expect(ctx.prisma.bus.count()).resolves.toBe(0);
   });
+
+  it('deve responder 400 quando o label tem caractere nulo, que o banco não aceita', async () => {
+    const response = await request(ctx.app.getHttpServer())
+      .post(`/events/${eventId}/buses`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ eventDayIds: dayIds, quantity: 1, label: 'ABC\u00001234' })
+      .expect(400);
+
+    expect(response.body).toMatchObject({ fields: [{ field: 'label' }] });
+  });
 });
