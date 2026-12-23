@@ -9,6 +9,7 @@ import { CircuitOwnershipGuard } from './auth/guards/circuit-ownership.guard';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { MustChangePasswordGuard } from './auth/guards/must-change-password.guard';
 import { RolesGuard } from './auth/guards/roles.guard';
+import { BusesModule } from './buses/buses.module';
 import { CircuitsModule } from './circuits/circuits.module';
 import { EncryptionModule } from './common/encryption/encryption.module';
 import { validateEnv } from './common/config/env.validation';
@@ -46,6 +47,7 @@ import { UsersModule } from './users/users.module';
     HealthModule,
     HashingModule,
     EncryptionModule,
+    BusesModule,
     CircuitsModule,
     CongregationEventStatusModule,
     CongregationTeamModule,

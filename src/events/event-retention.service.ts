@@ -23,7 +23,7 @@ interface PurgeCandidate {
  * enquanto o cadastro dos irmãos (`Passenger`) e dos usuários (`User`) permanece na base.
  *
  * Remoção física do `Event` dispara `onDelete: Cascade` no PostgreSQL, removendo
- * `EventDay`, `EventPassenger`, `EventPassengerDay`, `Payment`, `Expense` e
+ * `EventDay`, `Bus`, `EventPassenger`, `EventPassengerDay`, `Payment`, `Expense` e
  * `CongregationEventStatus` sem tocar em `Passenger` nem em `User`.
  *
  * Critérios de elegibilidade:

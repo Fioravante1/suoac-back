@@ -316,11 +316,32 @@ model EventDay {
   event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
 
   eventPassengerDays EventPassengerDay[]
+  buses              Bus[]
 
   @@unique([eventId, date])
   @@unique([eventId, dayNumber])
   @@index([eventId])
   @@map("event_days")
+}
+
+/// Ônibus de um dia do evento, não do evento inteiro: a composição varia entre os dias (SUC-144).
+model Bus {
+  id       String  @id @default(uuid()) @db.Uuid
+  /// Sequencial dentro do dia, definido pelo sistema: "Ônibus 1", "Ônibus 2".
+  number   Int
+  capacity Int     @default(46)
+  /// Identificação opcional: empresa ou placa.
+  label    String? @db.VarChar(100)
+
+  eventDayId String   @map("event_day_id") @db.Uuid
+  eventDay   EventDay @relation(fields: [eventDayId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // O índice único também atende a busca por dia.
+  @@unique([eventDayId, number])
+  @@map("buses")
 }
 
 /// Participação explícita de uma congregação em um evento (SUC-102).
