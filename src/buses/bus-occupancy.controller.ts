@@ -1,0 +1,38 @@
+import { Controller, Get, Param, ParseUUIDPipe } from '@nestjs/common';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Roles } from '../auth/decorators/roles.decorator';
+import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { BusOccupancyService } from './bus-occupancy.service';
+import { OCCUPANCY_CRITICAL_THRESHOLD, OCCUPANCY_WARNING_THRESHOLD } from './buses.constants';
+import type { BusPassengersResponse } from './interfaces/bus-passengers-response.interface';
+import type { EventOccupancyResponse } from './interfaces/event-occupancy-response.interface';
+
+@ApiTags('Buses')
+@Controller()
+export class BusOccupancyController {
+  constructor(private readonly busOccupancyService: BusOccupancyService) {}
+
+  @Get('events/:eventId/occupancy')
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+  @ApiOperation({
+    summary: 'Consultar a ocupação do evento por dia e por ônibus',
+    description: `A tela mostra alerta a partir de ${OCCUPANCY_WARNING_THRESHOLD}% e estado crítico a partir de ${OCCUPANCY_CRITICAL_THRESHOLD}% da capacidade do dia.`,
+  })
+  async getEventOccupancy(
+    @Param('eventId', ParseUUIDPipe) eventId: string,
+    @CurrentUser() user: JwtPayload,
+  ): Promise<EventOccupancyResponse> {
+    return this.busOccupancyService.getEventOccupancy(eventId, user);
+  }
+
+  @Get('buses/:busId/passengers')
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+  @ApiOperation({ summary: 'Listar os passageiros de um ônibus por poltrona' })
+  async getBusPassengers(
+    @Param('busId', ParseUUIDPipe) busId: string,
+    @CurrentUser() user: JwtPayload,
+  ): Promise<BusPassengersResponse> {
+    return this.busOccupancyService.getBusPassengers(busId, user);
+  }
+}
