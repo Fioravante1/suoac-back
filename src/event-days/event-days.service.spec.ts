@@ -241,6 +241,12 @@ describe('EventDaysService', () => {
 
   // ── cancel ────────────────────────────────────────────────────
   describe('cancel', () => {
+    beforeEach(() => {
+      prismaMock.$transaction.mockImplementation((callback: unknown) =>
+        (callback as (tx: unknown) => Promise<unknown>)(prismaMock),
+      );
+    });
+
     it('deve cancelar um dia ativo quando não é o último', async () => {
       const dayWithEvent = buildEventDayWithEvent({ status: 'ACTIVE' }, { status: 'DRAFT' });
       const cancelled = buildEventDay({ status: 'CANCELLED' });
@@ -264,7 +270,7 @@ describe('EventDaysService', () => {
 
       prismaMock.eventDay.findUnique.mockResolvedValue(dayWithEvent as never);
       prismaMock.eventDay.count.mockResolvedValue(1);
-      prismaMock.$transaction.mockResolvedValue([cancelledDay, {}, { count: 2 }] as never);
+      prismaMock.eventDay.update.mockResolvedValue(cancelledDay as never);
 
       const result = await service.cancel(dayId, buildUser());
 
@@ -286,6 +292,27 @@ describe('EventDaysService', () => {
       const result = await service.cancel(dayId, buildUser());
 
       expect(result.status).toBe('CANCELLED');
+      expect(prismaMock.eventDay.update).not.toHaveBeenCalled();
+    });
+
+    it('deve travar o evento antes de contar os dias ativos', async () => {
+      prismaMock.eventDay.findUnique.mockResolvedValue(buildEventDayWithEvent() as never);
+      prismaMock.eventDay.count.mockResolvedValue(2);
+      prismaMock.eventDay.update.mockResolvedValue(buildEventDay({ status: 'CANCELLED' }) as never);
+
+      await service.cancel(dayId, buildUser());
+
+      const [lockOrder] = prismaMock.$queryRaw.mock.invocationCallOrder;
+      const [countOrder] = prismaMock.eventDay.count.mock.invocationCallOrder;
+      expect(lockOrder).toBeLessThan(countOrder ?? 0);
+    });
+
+    it('deve recusar quando o evento foi encerrado entre a primeira leitura e o lock', async () => {
+      prismaMock.eventDay.findUnique
+        .mockResolvedValueOnce(buildEventDayWithEvent({}, { status: 'OPEN' }) as never)
+        .mockResolvedValueOnce(buildEventDayWithEvent({}, { status: 'CLOSED' }) as never);
+
+      await expect(service.cancel(dayId, buildUser())).rejects.toThrow(UnprocessableEntityException);
       expect(prismaMock.eventDay.update).not.toHaveBeenCalled();
     });
 

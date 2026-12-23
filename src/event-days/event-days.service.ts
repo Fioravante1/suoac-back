@@ -8,6 +8,7 @@ import {
   type EventParticipationShape,
   userParticipatesInEvent,
 } from '../events/event-participation.util';
+import { lockEvent } from '../events/event-lock.util';
 import { Prisma } from '../generated/prisma/client';
 import { EventDayStatus, EventStatus, EventType } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
@@ -108,7 +109,7 @@ export class EventDaysService {
 
     const { created, renumbered } = await this.prisma.client
       .$transaction(async (tx) => {
-        await this.lockEvent(tx, eventId);
+        await lockEvent(tx, eventId);
 
         const locked = await tx.event.findUnique({ where: { id: eventId }, select: { status: true, type: true } });
 
@@ -225,6 +226,13 @@ export class EventDaysService {
     return this.toResponse(updated);
   }
 
+  /**
+   * Cancela um dia; cancelar o último dia ativo cancela o evento junto.
+   *
+   * O estado e a contagem de dias ativos são lidos com o evento travado: dois cancelamentos em
+   * paralelo deixariam o evento ativo sem nenhum dia ativo, e um ônibus poderia ser cadastrado num
+   * dia que acabou de ser cancelado.
+   */
   async cancel(id: string, user: JwtPayload): Promise<EventDayResponse> {
     const day = await this.prisma.client.eventDay.findUnique({
       where: { id },
@@ -238,66 +246,67 @@ export class EventDaysService {
 
     checkCircuitOwnership(user, day.event.circuitId);
 
-    if (!EDITABLE_EVENT_STATUSES.includes(day.event.status)) {
-      throw new UnprocessableEntityException(
-        `Não é possível cancelar dias de um evento com status ${day.event.status}`,
-      );
-    }
+    const { result, previousStatus, eventCancelled } = await this.prisma.client.$transaction(async (tx) => {
+      await lockEvent(tx, day.eventId);
 
-    if (day.status === 'CANCELLED') {
+      const current = await tx.eventDay.findUnique({ where: { id }, include: { event: true } });
+
+      if (!current) {
+        throw new NotFoundException('Dia do evento não encontrado');
+      }
+
+      if (!EDITABLE_EVENT_STATUSES.includes(current.event.status)) {
+        throw new UnprocessableEntityException(
+          `Não é possível cancelar dias de um evento com status ${current.event.status}`,
+        );
+      }
+
+      if (current.status === EventDayStatus.CANCELLED) {
+        return { result: current, previousStatus: current.status, eventCancelled: false };
+      }
+
+      const activeDaysCount = await tx.eventDay.count({
+        where: { eventId: day.eventId, status: EventDayStatus.ACTIVE },
+      });
+      const updated = await tx.eventDay.update({ where: { id }, data: { status: EventDayStatus.CANCELLED } });
+
+      if (activeDaysCount > 1) {
+        return { result: updated, previousStatus: current.status, eventCancelled: false };
+      }
+
+      await tx.event.update({
+        where: { id: day.eventId },
+        data: { status: EventStatus.CANCELLED, cancelledAt: new Date(), cancelledById: user.sub },
+      });
+      await tx.congregationEventStatus.updateMany({
+        where: { eventId: day.eventId },
+        data: { status: 'PENDING', finalizedById: null, finalizedAt: null },
+      });
+
+      return { result: updated, previousStatus: current.status, eventCancelled: true };
+    });
+
+    if (previousStatus === EventDayStatus.CANCELLED) {
       this.logger.debug(`Dia do evento já cancelado (idempotente) — id=${id}`);
-      return this.toResponse(day);
+      return this.toResponse(result);
     }
-
-    const activeDaysCount = await this.prisma.client.eventDay.count({
-      where: { eventId: day.eventId, status: 'ACTIVE' },
-    });
-
-    if (activeDaysCount <= 1) {
-      const [updatedDay] = await this.prisma.client.$transaction([
-        this.prisma.client.eventDay.update({
-          where: { id },
-          data: { status: 'CANCELLED' },
-        }),
-        this.prisma.client.event.update({
-          where: { id: day.eventId },
-          data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.sub },
-        }),
-        this.prisma.client.congregationEventStatus.updateMany({
-          where: { eventId: day.eventId },
-          data: { status: 'PENDING', finalizedById: null, finalizedAt: null },
-        }),
-      ]);
-
-      this.logger.log(
-        `Último dia ativo cancelado — id=${id}, eventId=${day.eventId}. Evento transicionado para CANCELLED, status de congregações resetados`,
-      );
-
-      void this.auditLogService
-        .log('UPDATE', 'EventDay', id, user.sub, {
-          oldValues: { status: day.status } as unknown as Record<string, unknown>,
-          newValues: { status: 'CANCELLED' } as unknown as Record<string, unknown>,
-        })
-        .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
-
-      return this.toResponse(updatedDay);
-    }
-
-    const updated = await this.prisma.client.eventDay.update({
-      where: { id },
-      data: { status: 'CANCELLED' },
-    });
 
     this.logger.log(`Dia do evento cancelado — id=${id}, eventId=${day.eventId}`);
 
+    if (eventCancelled) {
+      this.logger.log(
+        `Último dia ativo cancelado — eventId=${day.eventId}. Evento transicionado para CANCELLED, status de congregações resetados`,
+      );
+    }
+
     void this.auditLogService
       .log('UPDATE', 'EventDay', id, user.sub, {
-        oldValues: { status: day.status } as unknown as Record<string, unknown>,
-        newValues: { status: 'CANCELLED' } as unknown as Record<string, unknown>,
+        oldValues: { status: previousStatus },
+        newValues: { status: EventDayStatus.CANCELLED },
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
 
-    return this.toResponse(updated);
+    return this.toResponse(result);
   }
 
   /** Remove um dia, só em evento `DRAFT` e nunca o último do evento. */
@@ -317,7 +326,7 @@ export class EventDaysService {
     // Status e contagem são lidos de novo com o evento travado: dois DELETE em paralelo, ou um
     // cancelamento no meio, não podem deixar o evento sem dia nem apagar dia de evento já aberto.
     const renumbered = await this.prisma.client.$transaction(async (tx) => {
-      await this.lockEvent(tx, day.eventId);
+      await lockEvent(tx, day.eventId);
 
       const locked = await tx.event.findUnique({ where: { id: day.eventId }, select: { status: true } });
       const current = await tx.eventDay.findUnique({ where: { id }, select: { id: true } });
@@ -355,11 +364,6 @@ export class EventDaysService {
         newValues: { renumberedDays: renumbered },
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
-  }
-
-  /** Trava a linha do evento até o fim da transação: as operações sobre os dias dele passam a ser uma por vez. */
-  private async lockEvent(tx: Prisma.TransactionClient, eventId: string): Promise<void> {
-    await tx.$queryRaw`SELECT id FROM events WHERE id = ${eventId}::uuid FOR UPDATE`;
   }
 
   private dateConflict(): ConflictException {
