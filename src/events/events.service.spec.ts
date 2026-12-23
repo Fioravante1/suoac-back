@@ -1662,7 +1662,6 @@ describe('EventsService', () => {
       prismaMock.event.findUnique.mockResolvedValue(existing as never);
       prismaMock.$transaction.mockImplementation(async (cb: unknown) => {
         const tx = mockDeep<PrismaClientType>();
-        tx.$executeRaw.mockResolvedValue(1);
         tx.event.findUnique.mockResolvedValue(existing as never);
         tx.congregation.findMany.mockResolvedValue([{ id: congA }] as never);
         tx.eventPassenger.findMany.mockResolvedValue([]);

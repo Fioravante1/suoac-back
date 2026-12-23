@@ -22,6 +22,7 @@ import type { TransitionEventStatusDto } from './dto/transition-event-status.dto
 import type { UpdateEventDto } from './dto/update-event.dto';
 import { addEventDays, countEventDays, MAX_OTHER_EVENT_DAYS, requiresEndDate, usesEndDate } from './event-type.util';
 import { endOfDayInEventTimezone, notEndedEventWhere, startOfTodayInEventTimezone } from './event-calendar.util';
+import { lockEvent } from './event-lock.util';
 import {
   buildParticipatingEventFilter,
   EVENT_PARTICIPATING_CONGREGATIONS,
@@ -974,7 +975,7 @@ export class EventsService {
     congregationIdsInput?: string[],
   ): Promise<EventRecord> {
     return this.prisma.client.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT id FROM events WHERE id = ${eventId}::uuid FOR UPDATE`;
+      await lockEvent(tx, eventId);
 
       const locked = await tx.event.findUnique({ where: { id: eventId }, include: EVENT_CANCELLATION });
 

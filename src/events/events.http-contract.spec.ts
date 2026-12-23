@@ -148,7 +148,6 @@ describe('EventsController — contrato HTTP de erros de participação (SUC-102
     prismaMock.event.findUnique.mockResolvedValue(existing as never);
     prismaMock.$transaction.mockImplementation(async (cb: unknown) => {
       const tx = mockDeep<PrismaClient>();
-      tx.$executeRaw.mockResolvedValue(1);
       tx.event.findUnique.mockResolvedValue(existing as never);
       tx.congregation.findMany.mockResolvedValue([{ id: CONG_1 }] as never);
       tx.eventPassenger.findMany.mockResolvedValue([{ congregationId: CONG_2 }] as never);
