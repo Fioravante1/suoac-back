@@ -25,6 +25,7 @@ erDiagram
   EventPassenger ||--o{ EventPassengerDay : attends
   EventPassenger ||--o{ Payment : receives
   EventDay ||--o{ EventPassengerDay : scheduled
+  EventDay ||--o{ Bus : has
 
   Circuit {
     uuid id PK
@@ -96,6 +97,16 @@ erDiagram
     string departure_time
     string return_time
     enum status
+  }
+
+  Bus {
+    uuid id PK
+    uuid event_day_id FK
+    int number
+    int capacity
+    string label
+    datetime created_at
+    datetime updated_at
   }
 
   Passenger {
@@ -189,6 +200,7 @@ erDiagram
 - **Account** → providers de autenticação (LOCAL, GOOGLE) vinculados ao User.
 - **Event** → criado pelo coordenador do circuito. Contém EventDays.
 - **EventDay** → cada dia do evento (sexta, sábado, domingo).
+- **Bus** → ônibus de um dia do evento, não do evento inteiro. `number` é sequencial e único dentro do dia; `capacity` é 46 por padrão; `label` (empresa ou placa) é opcional.
 - **Passenger** → cadastro base por congregação (nome + RG criptografado).
 - **EventPassenger** → inscrição de um passageiro em um evento.
 - **EventPassengerDay** → quais dias o passageiro vai (pivot entre EventPassenger e EventDay).

@@ -1200,6 +1200,46 @@
       ]
     },
     {
+      "name": "Buses",
+      "item": [
+        {
+          "name": "Create Buses",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Cadastra ônibus em um ou mais dias do evento (SUC-144). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `quantity` (1 a 5) é por dia; `label` (empresa ou placa, até 100 caracteres) é opcional. A operação cria todos ou nenhum, e a numeração continua do último ônibus de cada dia. `201` devolve a lista `{ id, eventDayId, number, capacity, label }`, por dia e número. `400` com `field: \"eventDayIds\"` se algum dia não é do evento; `409` com `code: \"EVENT_STATUS_INVALID\"` em evento finalizado ou cancelado e `code: \"EVENT_DAY_CANCELLED\"` em dia cancelado.",
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/buses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "buses"
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventDayIds\": [\"{{eventDayId}}\"],\n  \"quantity\": 2,\n  \"label\": \"Viação Exemplo\"\n}"
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
       "name": "Users",
       "item": [
         {
