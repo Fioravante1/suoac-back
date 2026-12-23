@@ -4,6 +4,7 @@ import type { FastifyReply } from 'fastify';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
+import { EventOverviewService } from './event-overview.service';
 import type { DashboardResponse } from './interfaces/congregation-dashboard-response.interface';
 import type { FinancialSummaryResponse } from './interfaces/financial-summary-response.interface';
 
@@ -71,6 +72,7 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
 describe('DashboardController', () => {
   let controller: DashboardController;
   let serviceMock: jest.Mocked<DashboardService>;
+  const overviewServiceMock = { getOverview: jest.fn() };
 
   beforeEach(async () => {
     serviceMock = {
@@ -82,10 +84,24 @@ describe('DashboardController', () => {
 
     const module = await Test.createTestingModule({
       controllers: [DashboardController],
-      providers: [{ provide: DashboardService, useValue: serviceMock }],
+      providers: [
+        { provide: DashboardService, useValue: serviceMock },
+        { provide: EventOverviewService, useValue: overviewServiceMock },
+      ],
     }).compile();
 
     controller = module.get(DashboardController);
+  });
+
+  describe('getOverview', () => {
+    it('deve delegar ao service e retornar o resultado', async () => {
+      const user = buildUser();
+      const overview = { congregations: [], alerts: [] };
+      overviewServiceMock.getOverview.mockResolvedValue(overview);
+
+      await expect(controller.getOverview(EVENT_ID, user)).resolves.toBe(overview);
+      expect(overviewServiceMock.getOverview).toHaveBeenCalledWith(EVENT_ID, user);
+    });
   });
 
   describe('getDashboard', () => {

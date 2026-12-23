@@ -10,6 +10,6 @@ import { SeatAllocationService } from './seat-allocation.service';
   imports: [EncryptionModule],
   controllers: [BusesController, BusOccupancyController],
   providers: [BusesService, BusOccupancyService, SeatAllocationService],
-  exports: [BusesService, SeatAllocationService],
+  exports: [BusesService, BusOccupancyService, SeatAllocationService],
 })
 export class BusesModule {}
