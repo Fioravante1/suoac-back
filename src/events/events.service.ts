@@ -639,7 +639,7 @@ export class EventsService {
     checkCircuitOwnership(user, existing.circuitId);
 
     // O status é relido com o evento travado: publicado no meio, ele já pode ter inscrições.
-    await this.prisma.client.$transaction(async (tx) => {
+    const removedBuses = await this.prisma.client.$transaction(async (tx) => {
       await lockEvent(tx, id);
 
       const current = await tx.event.findUnique({ where: { id }, select: { status: true } });
@@ -652,13 +652,21 @@ export class EventsService {
         throw new UnprocessableEntityException('Apenas eventos em rascunho podem ser removidos');
       }
 
+      // Saem em cascata com o evento; a auditoria é o único lugar em que continuam registrados.
+      const buses = await tx.bus.findMany({
+        where: { eventDay: { eventId: id } },
+        orderBy: [{ eventDay: { dayNumber: 'asc' } }, { number: 'asc' }],
+      });
+
       await tx.event.delete({ where: { id } });
+
+      return buses;
     });
 
     this.logger.warn(`Evento removido (hard-delete) — id=${id}`);
     void this.auditLogService
       .log('DELETE', 'Event', id, user.sub, {
-        oldValues: existing as unknown as Record<string, unknown>,
+        oldValues: { ...existing, buses: removedBuses },
         newValues: null,
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));

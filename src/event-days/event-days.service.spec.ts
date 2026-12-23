@@ -511,6 +511,22 @@ describe('EventDaysService', () => {
       });
     });
 
+    it('deve registrar na auditoria os ônibus removidos com o dia', async () => {
+      const bus = { id: 'bus-1', eventDayId: dayId, number: 1, capacity: 46, label: null };
+      prismaMock.eventDay.findUnique.mockResolvedValue(buildEventDayWithEvent() as never);
+      prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+      prismaMock.eventDay.count.mockResolvedValue(2);
+      prismaMock.eventDay.findMany.mockResolvedValue([]);
+      prismaMock.bus.findMany.mockResolvedValue([bus] as never);
+
+      await service.remove(dayId, buildUser());
+
+      expect(auditLogMock.log).toHaveBeenCalledWith('DELETE', 'EventDay', dayId, buildUser().sub, {
+        oldValues: expect.objectContaining({ id: dayId, buses: [bus] }),
+        newValues: { renumberedDays: [] },
+      });
+    });
+
     it('deve lançar NotFoundException quando o dia não existe', async () => {
       prismaMock.eventDay.findUnique.mockResolvedValue(null);
 

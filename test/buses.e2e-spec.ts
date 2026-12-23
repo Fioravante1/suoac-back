@@ -115,4 +115,30 @@ describe('Ônibus por dia do evento (e2e)', () => {
     expect(response.body).toMatchObject({ code: 'EVENT_DAY_CANCELLED' });
     await expect(ctx.prisma.bus.count()).resolves.toBe(0);
   });
+
+  it('deve registrar na auditoria os ônibus que saem com o dia e com o evento em rascunho', async () => {
+    const [firstDay = ''] = dayIds;
+    await createBuses(dayIds, 1).expect(201);
+    await ctx.prisma.event.update({ where: { id: eventId }, data: { status: EventStatus.DRAFT } });
+    const audit = jest.spyOn(ctx.app.get(AuditLogService), 'log');
+
+    await request(ctx.app.getHttpServer())
+      .delete(`/event-days/${firstDay}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(204);
+    await request(ctx.app.getHttpServer())
+      .delete(`/events/${eventId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(204);
+
+    const removedDays = audit.mock.calls.map(([, entity, , , details]) => [
+      entity,
+      (details?.oldValues?.buses as BusResponse[]).map(({ eventDayId }) => eventDayId),
+    ]);
+    expect(removedDays).toEqual([
+      ['EventDay', [firstDay]],
+      ['Event', dayIds.slice(1)],
+    ]);
+    await expect(ctx.prisma.bus.count()).resolves.toBe(0);
+  });
 });

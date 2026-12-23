@@ -331,7 +331,7 @@ export class EventDaysService {
 
     // Status e contagem são lidos de novo com o evento travado: dois DELETE em paralelo, ou um
     // cancelamento no meio, não podem deixar o evento sem dia nem apagar dia de evento já aberto.
-    const renumbered = await this.prisma.client.$transaction(async (tx) => {
+    const { renumbered, removedBuses } = await this.prisma.client.$transaction(async (tx) => {
       await lockEvent(tx, day.eventId);
 
       const locked = await tx.event.findUnique({ where: { id: day.eventId }, select: { status: true } });
@@ -357,16 +357,19 @@ export class EventDaysService {
         );
       }
 
+      // Saem em cascata com o dia; a auditoria é o único lugar em que continuam registrados.
+      const buses = await tx.bus.findMany({ where: { eventDayId: id }, orderBy: { number: 'asc' } });
+
       await tx.eventDay.delete({ where: { id } });
 
-      return this.renumberDays(tx, day.eventId);
+      return { renumbered: await this.renumberDays(tx, day.eventId), removedBuses: buses };
     });
 
     this.logger.warn(`Dia do evento removido (hard-delete) — id=${id}, eventId=${day.eventId}`);
 
     void this.auditLogService
       .log('DELETE', 'EventDay', id, user.sub, {
-        oldValues: day as unknown as Record<string, unknown>,
+        oldValues: { ...day, buses: removedBuses },
         newValues: { renumberedDays: renumbered },
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
