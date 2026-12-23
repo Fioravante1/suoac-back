@@ -2152,6 +2152,47 @@
           "response": []
         },
         {
+          "name": "Move Passenger Seat",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"busId\": \"{{busId}}\",\n  \"seatNumber\": 12\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/event-passengers/:id/days/:eventDayId/seat",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "event-passengers",
+                ":id",
+                "days",
+                ":eventDayId",
+                "seat"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{eventPassengerId}}"
+                },
+                {
+                  "key": "eventDayId",
+                  "value": "{{eventDayId}}"
+                }
+              ]
+            },
+            "description": "Troca a poltrona por uma livre do mesmo dia, no mesmo ônibus ou em outro (SUC-150). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`, com o evento aberto ou com inscrições encerradas. `200` devolve `{ eventPassengerId, eventDayId, busId, busNumber, seatNumber }`; pedir a poltrona atual responde `200` sem efeito. `400` com `field: \"seatNumber\"` acima da capacidade e `field: \"busId\"` para ônibus de outro dia; `404` se a inscrição, o dia dela ou o ônibus não existe; `409` com `code: \"SEAT_TAKEN\"` se a poltrona está ocupada, `\"EVENT_STATUS_INVALID\"` pelo estado do evento e `\"EVENT_DAY_CANCELLED\"` em dia cancelado."
+          },
+          "response": []
+        },
+        {
           "name": "Delete EventPassenger",
           "request": {
             "method": "DELETE",
