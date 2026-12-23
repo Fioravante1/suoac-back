@@ -1264,6 +1264,48 @@
           "response": []
         },
         {
+          "name": "List Passengers Without Seat",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Quem viaja no dia e está sem poltrona, da inscrição mais antiga para a mais nova (SUC-146). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `200` devolve `data[]` (`eventPassengerId`, `name`, `congregation`, `registeredAt`) e `meta`. Dia sem ônibus devolve todos os inscritos; dia cancelado devolve lista vazia. `400` para paginação inválida (`limit` até 100); `403` para papel da congregação ou outro circuito; `404` se o evento não existe ou o dia não é dele.",
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/days/:eventDayId/passengers-without-seat?page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "days",
+                ":eventDayId",
+                "passengers-without-seat"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                },
+                {
+                  "key": "eventDayId",
+                  "value": "{{eventDayId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
           "name": "List Bus Passengers",
           "request": {
             "method": "GET",

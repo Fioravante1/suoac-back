@@ -14,6 +14,7 @@ describe('BusOccupancyController', () => {
   const serviceMock = {
     getEventOccupancy: jest.fn(),
     getBusPassengers: jest.fn(),
+    getPassengersWithoutSeat: jest.fn(),
   };
   let controller: BusOccupancyController;
 
@@ -32,6 +33,15 @@ describe('BusOccupancyController', () => {
 
     await expect(controller.getEventOccupancy('event-1', user)).resolves.toBe(occupancy);
     expect(serviceMock.getEventOccupancy).toHaveBeenCalledWith('event-1', user);
+  });
+
+  it('deve delegar a lista de quem está sem poltrona ao service', async () => {
+    const list = { data: [], meta: { total: 0, page: 2, limit: 10, totalPages: 0 } };
+    serviceMock.getPassengersWithoutSeat.mockResolvedValue(list);
+    const query = { page: 2, limit: 10 };
+
+    await expect(controller.getPassengersWithoutSeat('event-1', 'day-1', query, user)).resolves.toBe(list);
+    expect(serviceMock.getPassengersWithoutSeat).toHaveBeenCalledWith('event-1', 'day-1', user, query);
   });
 
   it('deve delegar os passageiros do ônibus ao service', async () => {

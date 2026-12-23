@@ -301,4 +301,80 @@ describe('BusOccupancyService', () => {
       expect(encryptionMock.decrypt).not.toHaveBeenCalled();
     });
   });
+
+  describe('getPassengersWithoutSeat', () => {
+    const registeredAt = new Date('2027-05-01T12:00:00Z');
+
+    beforeEach(() => {
+      prismaMock.event.findUnique.mockResolvedValue({ circuitId: 'circuit-1' } as never);
+      prismaMock.eventDay.findFirst.mockResolvedValue({ id: 'day-1' } as never);
+      prismaMock.eventPassengerDay.count.mockResolvedValue(21);
+      prismaMock.eventPassengerDay.findMany.mockResolvedValue([
+        {
+          eventPassenger: {
+            id: 'ep-1',
+            createdAt: registeredAt,
+            passenger: { name: 'Maria Silva' },
+            congregation: { id: 'cong-1', name: 'Central' },
+          },
+        },
+      ] as never);
+    });
+
+    it('deve devolver só os campos do contrato, com a paginação pedida', async () => {
+      const result = await service.getPassengersWithoutSeat('event-1', 'day-1', user, { page: 3, limit: 10 });
+
+      expect(result).toEqual({
+        data: [
+          {
+            eventPassengerId: 'ep-1',
+            name: 'Maria Silva',
+            congregation: { id: 'cong-1', name: 'Central' },
+            registeredAt,
+          },
+        ],
+        meta: { total: 21, page: 3, limit: 10, totalPages: 3 },
+      });
+      expect(prismaMock.eventPassengerDay.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          // O id desempata inscrições da mesma hora: sem ele, alguém poderia se repetir ou sumir entre páginas.
+          orderBy: [{ eventPassenger: { createdAt: 'asc' } }, { eventPassenger: { id: 'asc' } }],
+          skip: 20,
+          take: 10,
+        }),
+      );
+    });
+
+    it('deve ler a lista e o total do mesmo retrato do banco', async () => {
+      await service.getPassengersWithoutSeat('event-1', 'day-1', user, {});
+
+      expect(prismaMock.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'RepeatableRead' });
+    });
+
+    it('deve lançar NotFoundException quando o evento não existe', async () => {
+      prismaMock.event.findUnique.mockResolvedValue(null);
+
+      await expect(service.getPassengersWithoutSeat('event-1', 'day-1', user, {})).rejects.toThrow(
+        'Evento não encontrado',
+      );
+    });
+
+    it('deve lançar NotFoundException quando o dia não é do evento', async () => {
+      prismaMock.eventDay.findFirst.mockResolvedValue(null);
+
+      await expect(service.getPassengersWithoutSeat('event-1', 'day-2', user, {})).rejects.toThrow(
+        'Dia do evento não encontrado',
+      );
+      expect(prismaMock.eventDay.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'day-2', eventId: 'event-1' } }),
+      );
+    });
+
+    it('deve recusar evento de outro circuito sem ler os passageiros', async () => {
+      await expect(
+        service.getPassengersWithoutSeat('event-1', 'day-1', { ...user, circuitId: 'circuit-2' }, {}),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prismaMock.eventPassengerDay.findMany).not.toHaveBeenCalled();
+    });
+  });
 });

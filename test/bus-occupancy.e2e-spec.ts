@@ -229,4 +229,48 @@ describe('Ocupação dos ônibus (e2e)', () => {
     expect(status).toBe(200);
     expect((body as BusPassengersResponse).passengers.map(({ name }) => name)).toEqual(['Ana', 'Bia']);
   });
+
+  it('deve listar quem está sem poltrona no dia, por ordem de inscrição e em páginas', async () => {
+    const [first, second] = dayIds;
+    await ctx.prisma.bus.create({ data: { eventDayId: first, number: 1, capacity: 1 } });
+    await enroll('Com poltrona', '100000001', [first]);
+    const newest = await enroll('Ana', '100000002', [first]);
+    const oldest = await enroll('Zilda', '100000003', [first]);
+    await enroll('Só no segundo dia', '100000004', [second]);
+    // Inverte a ordem de gravação: a lista segue a data da inscrição, e não o nome nem o banco.
+    await ctx.prisma.eventPassenger.update({
+      where: { id: oldest },
+      data: { createdAt: new Date('2026-01-01T10:00:00Z') },
+    });
+    const path = `/events/${eventId}/days/${first}/passengers-without-seat`;
+
+    const firstPage = await call('get', `${path}?limit=1`).expect(200);
+    const secondPage = await call('get', `${path}?limit=1&page=2`).expect(200);
+
+    expect(firstPage.body).toEqual({
+      data: [
+        {
+          eventPassengerId: oldest,
+          name: 'Zilda',
+          congregation: { id: congregationId, name: 'Central' },
+          registeredAt: '2026-01-01T10:00:00.000Z',
+        },
+      ],
+      meta: { total: 2, page: 1, limit: 1, totalPages: 2 },
+    });
+    expect(secondPage.body).toMatchObject({ data: [{ eventPassengerId: newest }], meta: { total: 2, page: 2 } });
+  });
+
+  it('deve responder lista vazia no dia cancelado, mesmo com inscritos', async () => {
+    const [first, second] = dayIds;
+    await enroll('Ana', '100000001', [first, second]);
+    const path = `/events/${eventId}/days/${second}/passengers-without-seat`;
+    const before = await call('get', path).expect(200);
+    await call('patch', `/event-days/${second}/cancel`).expect(200);
+
+    const after = await call('get', path).expect(200);
+
+    expect(before.body).toMatchObject({ meta: { total: 1 } });
+    expect(after.body).toEqual({ data: [], meta: { total: 0, page: 1, limit: 20, totalPages: 0 } });
+  });
 });

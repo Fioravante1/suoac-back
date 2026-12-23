@@ -1,14 +1,18 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership } from '../common/authorization/circuit-ownership.util';
+import type { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { EncryptionService } from '../common/encryption/encryption.service';
+import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { Prisma } from '../generated/prisma/client';
+import { EventDayStatus } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
 import type { BusPassengerItemResponse, BusPassengersResponse } from './interfaces/bus-passengers-response.interface';
 import type {
   EventDayOccupancyResponse,
   EventOccupancyResponse,
 } from './interfaces/event-occupancy-response.interface';
+import type { PassengerWithoutSeatResponse } from './interfaces/passenger-without-seat-response.interface';
 
 const BUS_SELECT = { id: true, number: true, label: true, capacity: true } satisfies Prisma.BusSelect;
 
@@ -45,6 +49,17 @@ const BUS_PASSENGER_SELECT = {
       passenger: { select: { name: true, rgEncrypted: true } },
       congregation: { select: { id: true, name: true } },
       eventPassengerDays: { select: { eventDayId: true }, orderBy: { eventDay: { dayNumber: 'asc' } } },
+    },
+  },
+} satisfies Prisma.EventPassengerDaySelect;
+
+const PASSENGER_WITHOUT_SEAT_SELECT = {
+  eventPassenger: {
+    select: {
+      id: true,
+      createdAt: true,
+      passenger: { select: { name: true } },
+      congregation: { select: { id: true, name: true } },
     },
   },
 } satisfies Prisma.EventPassengerDaySelect;
@@ -163,6 +178,77 @@ export class BusOccupancyService {
       },
       passengers: rows.flatMap((row) => this.toBusPassenger(row)),
     };
+  }
+
+  /**
+   * Quem viaja no dia e está sem poltrona, na ordem em que receberia uma vaga liberada. Dia cancelado
+   * responde lista vazia: ninguém espera poltrona nele.
+   */
+  async getPassengersWithoutSeat(
+    eventId: string,
+    eventDayId: string,
+    user: JwtPayload,
+    query: PaginationQueryDto,
+  ): Promise<PaginatedResponse<PassengerWithoutSeatResponse>> {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+
+    const { rows, total } = await this.prisma.client.$transaction(
+      async (tx) => {
+        await this.ensureDayAccess(tx, eventId, eventDayId, user);
+
+        const where: Prisma.EventPassengerDayWhereInput = {
+          eventDayId,
+          busId: null,
+          eventDay: { status: EventDayStatus.ACTIVE },
+        };
+        const passengerDays = await tx.eventPassengerDay.findMany({
+          where,
+          select: PASSENGER_WITHOUT_SEAT_SELECT,
+          orderBy: [{ eventPassenger: { createdAt: 'asc' } }, { eventPassenger: { id: 'asc' } }],
+          skip: (page - 1) * limit,
+          take: limit,
+        });
+
+        return { rows: passengerDays, total: await tx.eventPassengerDay.count({ where }) };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+
+    this.logger.debug(`Passageiros sem poltrona consultados — eventDayId=${eventDayId}, total=${total}`);
+
+    return {
+      data: rows.map(({ eventPassenger }) => ({
+        eventPassengerId: eventPassenger.id,
+        name: eventPassenger.passenger.name,
+        congregation: { id: eventPassenger.congregation.id, name: eventPassenger.congregation.name },
+        registeredAt: eventPassenger.createdAt,
+      })),
+      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+    };
+  }
+
+  private async ensureDayAccess(
+    tx: Prisma.TransactionClient,
+    eventId: string,
+    eventDayId: string,
+    user: JwtPayload,
+  ): Promise<void> {
+    const event = await tx.event.findUnique({ where: { id: eventId }, select: { circuitId: true } });
+
+    if (!event) {
+      this.logger.warn(`Evento não encontrado ao listar quem está sem poltrona — eventId=${eventId}`);
+      throw new NotFoundException('Evento não encontrado');
+    }
+
+    checkCircuitOwnership(user, event.circuitId);
+
+    const day = await tx.eventDay.findFirst({ where: { id: eventDayId, eventId }, select: { id: true } });
+
+    if (!day) {
+      this.logger.warn(`Dia não encontrado no evento — eventId=${eventId}, eventDayId=${eventDayId}`);
+      throw new NotFoundException('Dia do evento não encontrado');
+    }
   }
 
   private toDayOccupancy(day: OccupancyDay, seats: PassengerSeat[]): EventDayOccupancyResponse {

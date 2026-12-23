@@ -64,7 +64,9 @@ describe('Ocupação dos ônibus — contrato HTTP', () => {
         event: { circuitId: CIRCUIT_ID },
       },
     } as never);
+    prismaMock.eventDay.findFirst.mockResolvedValue({ id: RESOURCE_ID } as never);
     prismaMock.eventPassengerDay.findMany.mockResolvedValue([]);
+    prismaMock.eventPassengerDay.count.mockResolvedValue(0);
   });
 
   function get(path: string, { role = 'CIRCUIT_COORDINATOR', circuitId = CIRCUIT_ID } = {}): request.Test {
@@ -79,6 +81,12 @@ describe('Ocupação dos ônibus — contrato HTTP', () => {
       path: (id: string) => `/events/${id}/occupancy`,
       notFoundMessage: 'Evento não encontrado',
       success: { days: [] },
+    },
+    {
+      route: 'GET /events/:eventId/days/:eventDayId/passengers-without-seat',
+      path: (id: string) => `/events/${id}/days/${RESOURCE_ID}/passengers-without-seat`,
+      notFoundMessage: 'Evento não encontrado',
+      success: { data: [], meta: { total: 0, page: 1, limit: 20, totalPages: 0 } },
     },
     {
       route: 'GET /buses/:busId/passengers',
@@ -153,6 +161,42 @@ describe('Ocupação dos ônibus — contrato HTTP', () => {
       const response = await get(path(RESOURCE_ID)).expect(404);
 
       expect(response.body).toEqual({ statusCode: 404, message: notFoundMessage, error: 'Not Found' });
+    });
+  });
+
+  describe('passengers-without-seat — dia e paginação', () => {
+    const path = `/events/${RESOURCE_ID}/days/${RESOURCE_ID}/passengers-without-seat`;
+
+    it('deve responder 400 quando o id do dia não é UUID', async () => {
+      const response = await get(`/events/${RESOURCE_ID}/days/nao-e-uuid/passengers-without-seat`).expect(400);
+
+      expect(response.body).toEqual({
+        statusCode: 400,
+        message: 'Validation failed (uuid is expected)',
+        error: 'Bad Request',
+      });
+    });
+
+    it.each([
+      ['page', 'page=0'],
+      ['limit', 'limit=101'],
+      ['limit', 'limit=abc'],
+    ])('deve responder 400 apontando %s para ?%s', async (field, query) => {
+      const response = await get(`${path}?${query}`).expect(400);
+
+      expect(response.body).toMatchObject({
+        statusCode: 400,
+        error: 'Bad Request',
+        fields: expect.arrayContaining([expect.objectContaining({ field })]) as unknown,
+      });
+    });
+
+    it('deve responder 404 quando o dia não é do evento', async () => {
+      prismaMock.eventDay.findFirst.mockResolvedValue(null);
+
+      const response = await get(path).expect(404);
+
+      expect(response.body).toEqual({ statusCode: 404, message: 'Dia do evento não encontrado', error: 'Not Found' });
     });
   });
 });
