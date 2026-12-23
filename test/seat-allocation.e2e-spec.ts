@@ -408,6 +408,81 @@ describe('Alocação de poltronas (e2e)', () => {
     await expect(ctx.prisma.bus.count()).resolves.toBe(0);
   });
 
+  function moveSeat(enrollment: EnrollmentBody, dayId: string, busId: string, seatNumber: number): request.Test {
+    return call('patch', `/event-passengers/${enrollment.id}/days/${dayId}/seat`, { busId, seatNumber });
+  }
+
+  it('deve trocar para outro ônibus do dia, liberar a poltrona anterior e registrar uma vez na auditoria', async () => {
+    const [first, second] = dayIds;
+    await createBus(first, 2, 1);
+    const targetBusId = await createBus(first, 2, 2);
+    await createBus(second, 1);
+    const holder = await enrolled([first, second]);
+
+    const response = await moveSeat(holder, first, targetBusId, 2).expect(200);
+    await moveSeat(holder, first, targetBusId, 2).expect(200);
+
+    expect(response.body).toEqual({
+      eventPassengerId: holder.id,
+      eventDayId: first,
+      busId: targetBusId,
+      busNumber: 2,
+      seatNumber: 2,
+    });
+    await expect(seatOf(holder, first)).resolves.toBe('2-2');
+    await expect(seatOf(holder, second)).resolves.toBe('1-1');
+    await expect(seatOf(await enrolled([first]), first)).resolves.toBe('1-1');
+    const logs = await ctx.prisma.auditLog.findMany({ where: { entity: 'EventPassengerDay', action: 'UPDATE' } });
+    const moves = logs.filter(({ details }) => (details as { oldValues: { busId: unknown } }).oldValues.busId !== null);
+    expect(moves).toHaveLength(1);
+  });
+
+  it('deve deixar só uma de duas trocas simultâneas ficar com a poltrona', async () => {
+    const [day] = dayIds;
+    const busId = await createBus(day, 3);
+    const contenders = [await enrolled([day]), await enrolled([day])];
+
+    // Segura o dia até as duas chegarem à trava dele: garante que a disputa acontece de verdade.
+    const { responses } = await ctx.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM event_days WHERE id = ${day}::uuid FOR UPDATE`;
+        const requests = contenders.map((ep) =>
+          moveSeat(ep, day, busId, 3).then(({ status, body }) => ({ status, code: (body as { code?: string }).code })),
+        );
+        await waitForBlockedConnections(ctx.prisma, 2);
+
+        return { responses: Promise.all(requests) };
+      },
+      { timeout: 10000 },
+    );
+    const results = await responses;
+
+    expect(results.sort((a, b) => a.status - b.status)).toEqual([
+      { status: 200, code: undefined },
+      { status: 409, code: 'SEAT_TAKEN' },
+    ]);
+    await expect(ctx.prisma.eventPassengerDay.count({ where: { busId, seatNumber: 3 } })).resolves.toBe(1);
+  });
+
+  it('deve recusar a troca quando o evento é cancelado no meio dela', async () => {
+    const [day] = dayIds;
+    const busId = await createBus(day, 2);
+    const holder = await enrolled([day]);
+
+    const { response } = await ctx.prisma.$transaction(
+      async (tx) => {
+        await tx.event.update({ where: { id: eventId }, data: { status: EventStatus.CANCELLED } });
+        const response = moveSeat(holder, day, busId, 2).then(({ status }) => status);
+        await waitForBlockedConnections(ctx.prisma, 1);
+
+        return { response };
+      },
+      { timeout: 10000 },
+    );
+
+    await expect(response).resolves.toBe(409);
+  });
+
   it('deve recusar no banco poltrona repetida, pela metade ou em ônibus de outro dia', async () => {
     const [day, otherDay] = dayIds;
     const busId = await createBus(day, 1);

@@ -12,10 +12,14 @@ import {
   Query,
   Res,
 } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Roles } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { MoveSeatDto } from '../buses/dto/move-seat.dto';
+import type { MoveSeatResponse } from '../buses/interfaces/move-seat-response.interface';
+import { SeatReassignmentService } from '../buses/seat-reassignment.service';
 import { XLSX_CONTENT_TYPE } from '../common/export/export.constants';
 import { CreateEventPassengerDto } from './dto/create-event-passenger.dto';
 import { EventPassengerQueryDto } from './dto/event-passenger-query.dto';
@@ -30,7 +34,10 @@ import type {
 @ApiTags('EventPassengers')
 @Controller()
 export class EventPassengersController {
-  constructor(private readonly eventPassengersService: EventPassengersService) {}
+  constructor(
+    private readonly eventPassengersService: EventPassengersService,
+    private readonly seatReassignmentService: SeatReassignmentService,
+  ) {}
 
   @Post('events/:eventId/passengers')
   @HttpCode(HttpStatus.CREATED)
@@ -120,6 +127,18 @@ export class EventPassengersController {
     @CurrentUser() user: JwtPayload,
   ): Promise<EventPassengerResponse> {
     return this.eventPassengersService.updateDays(id, dto, user);
+  }
+
+  @Patch('event-passengers/:id/days/:eventDayId/seat')
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+  @ApiOperation({ summary: 'Trocar a poltrona do passageiro por uma livre do mesmo dia' })
+  async moveSeat(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('eventDayId', ParseUUIDPipe) eventDayId: string,
+    @Body() dto: MoveSeatDto,
+    @CurrentUser() user: JwtPayload,
+  ): Promise<MoveSeatResponse> {
+    return this.seatReassignmentService.moveSeat(id, eventDayId, dto, user);
   }
 
   @Delete('event-passengers/:id')
