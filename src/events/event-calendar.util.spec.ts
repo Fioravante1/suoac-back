@@ -1,4 +1,5 @@
 import {
+  calendarDaysBetween,
   endOfDayInEventTimezone,
   notEndedEventWhere,
   startOfTodayInEventTimezone,
@@ -39,6 +40,20 @@ describe('startOfTodayInEventTimezone', () => {
   it('deve virar o dia à meia-noite de São Paulo, não à de UTC', () => {
     // 27/08 03:00 UTC é exatamente a meia-noite de 27/08 em São Paulo
     expect(startOfTodayInEventTimezone(new Date('2026-08-27T03:00:00Z'))).toEqual(new Date('2026-08-27T00:00:00.000Z'));
+  });
+});
+
+describe('calendarDaysBetween', () => {
+  const deadline = new Date('2026-10-13T02:59:59.999Z'); // fim de 12/10 em São Paulo
+
+  it.each([
+    ['0 no último dia, mesmo faltando minutos', '2026-10-13T02:50:00Z', 0],
+    ['0 desde a meia-noite do último dia', '2026-10-12T03:00:00Z', 0],
+    ['1 na véspera à noite, que já é o dia seguinte em UTC', '2026-10-12T02:00:00Z', 1],
+    ['7 uma semana antes', '2026-10-05T12:00:00Z', 7],
+    ['negativo depois do prazo', '2026-10-13T12:00:00Z', -1],
+  ])('deve devolver %s', (_case, now, expected) => {
+    expect(calendarDaysBetween(new Date(now), deadline)).toBe(expected);
   });
 });
 
