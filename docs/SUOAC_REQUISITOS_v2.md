@@ -1,8 +1,8 @@
 # SUOAC - Sistema Unificado de Ônibus para Assembleias e Congressos
 
 **Documento de Requisitos**
-**Versão:** 2.1
-**Data:** 27/05/2026
+**Versão:** 2.2
+**Data:** 23/12/2026
 
 ---
 
@@ -52,6 +52,12 @@ Facilitar o gerenciamento de inscrições, pagamentos e logística de transporte
 - Fluxo principal atualizado com etapas de gestão de ônibus
 - Módulo `BusesModule` adicionado à estrutura modular do NestJS
 
+### 1.5 Mudanças na v2.2
+
+- Poltrona individual por passageiro e dia, no lugar das cotas de assentos por congregação e do controle só numérico (2.7.4)
+- Alocação automática de poltronas, no lugar da sugestão que o coordenador aceitava ou ajustava (2.7.5)
+- Regras de negócio 14, 16 a 20 e 22 reescritas
+
 ---
 
 ## 2. REQUISITOS FUNCIONAIS
@@ -92,7 +98,7 @@ Campos obrigatórios ao criar um evento:
 - **Prazo de inscrição:** data limite para cadastro de passageiros
 - **Prazo de pagamento:** data limite para pagamento
 - **Horário(s) de saída e retorno:** por dia do evento
-- **Capacidade máxima de passageiros:** controlada via gestão de ônibus (seção 2.7) — cada ônibus tem sua capacidade e cotas por congregação
+- **Capacidade máxima de passageiros:** controlada via gestão de ônibus (seção 2.7) — a soma da capacidade dos ônibus de cada dia. Atingir a capacidade gera alerta, mas não impede a inscrição
 - **Observações gerais:** campo livre para informações adicionais
 - **Status do evento:** Rascunho, Aberto para inscrições, Inscrições encerradas, Finalizado
 
@@ -230,7 +236,7 @@ Campos por passageiro:
 
 ### 2.7 Gestão de Ônibus
 
-O arranjo de ônibus é unificado por circuito. Ônibus podem ser compartilhados entre congregações, com cotas formais de assentos. A gestão de ônibus é de responsabilidade exclusiva do coordenador e assistente do circuito.
+O arranjo de ônibus é unificado por circuito. Ônibus podem ser compartilhados entre congregações, e cada passageiro tem a sua poltrona. A gestão de ônibus é de responsabilidade exclusiva do coordenador e assistente do circuito.
 
 #### 2.7.1 Contexto e Modelo Financeiro
 
@@ -253,39 +259,45 @@ Cada ônibus é vinculado a um **dia do evento** (EventDay), não ao evento inte
 
 Campos por ônibus:
 
-- **Nome/rótulo:** identificação dada pelo coordenador (ex: "Ônibus 1", "Ônibus Sul", "Van Complementar")
-- **Capacidade:** número de assentos. Existe uma capacidade padrão configurável (ex: 46), mas cada ônibus pode ter sua capacidade editada individualmente (ex: van de 20 lugares)
+- **Número:** sequencial dentro do dia, definido pelo sistema (ex: "Ônibus 1", "Ônibus 2")
+- **Identificação:** opcional, empresa ou placa (ex: "Viação Campinas", "ABC-1D23")
+- **Capacidade:** número de assentos, 46 por padrão. O modelo guarda a capacidade de cada ônibus, mas as telas do redesign desenham a planta de 46 lugares
 - **Dia do evento:** o EventDay ao qual o ônibus pertence
 
-#### 2.7.4 Alocação de Cotas por Congregação
+Os ônibus podem ser criados antes ou depois das inscrições. Um evento sem ônibus é válido e pode ser publicado.
 
-Após criar os ônibus, o coordenador do circuito distribui cotas de assentos por congregação:
+#### 2.7.4 Poltrona por Passageiro
 
-- Cada alocação define: **X assentos** do **Ônibus Y** para a **Congregação Z**
-- Um ônibus pode ser dividido entre múltiplas congregações (ex: Ônibus 3 → Cong A: 23, Cong B: 23)
-- Uma congregação pode ter assentos em múltiplos ônibus no mesmo dia (ex: Cong A tem 46 no Ônibus 1 + 10 no Ônibus 3)
-- A soma das cotas de um ônibus **não precisa** atingir a capacidade total — assentos podem ficar livres (mas o custo do ônibus é pago integralmente à empresa)
-- A soma das cotas **não pode exceder** a capacidade do ônibus
+Cada passageiro ocupa **uma poltrona de um ônibus em cada dia em que viaja** (ex: João vai no Ônibus 1, poltrona 12, na sexta, e no Ônibus 3, poltrona 5, no domingo).
 
-#### 2.7.5 Sugestão Automática de Alocação
+- Uma poltrona é de uma única pessoa por dia
+- Um ônibus pode levar passageiros de várias congregações, e uma congregação pode se dividir entre vários ônibus
+- Não há cotas de assentos por congregação
+- Passageiro **sem poltrona** é um estado válido: acontece quando o dia ainda não tem ônibus ou quando todos estão lotados. A inscrição é aceita, e o coordenador e o assistente do circuito são alertados
 
-O sistema deve ser capaz de sugerir alocação automática com base na quantidade de passageiros inscritos por congregação por dia:
+#### 2.7.5 Alocação Automática
 
-- Se uma congregação inscreveu 46 passageiros para sexta e existe um ônibus de 46 lugares disponível, o sistema sugere alocar a congregação inteira nesse ônibus
-- A sugestão é uma conveniência — o coordenador do circuito pode aceitar, ajustar ou ignorar
+O sistema aloca e libera as poltronas sozinho:
+
+| Situação | O que acontece |
+|----------|----------------|
+| Passageiro inscrito | Recebe a primeira poltrona livre de cada dia escolhido, pela ordem do número do ônibus e da poltrona |
+| Ônibus adicionado | Quem está sem poltrona naquele dia é alocado, agrupado por congregação e, dentro dela, por ordem de inscrição. Quem já tem poltrona não muda de lugar |
+| Dias alterados | A poltrona dos dias retirados é liberada, e os dias incluídos recebem uma nova. Os dias mantidos não mudam |
+| Inscrição removida | As poltronas são liberadas |
+| Poltrona liberada com gente sem poltrona no dia | Passa para a pessoa sem poltrona inscrita há mais tempo |
+| Dia cancelado | Todas as poltronas do dia são liberadas, sem nova alocação |
+
+O coordenador e o assistente do circuito podem trocar um passageiro para outra poltrona livre do mesmo dia, no mesmo ônibus ou em outro.
 
 #### 2.7.6 Visibilidade para Congregações
 
-Após o coordenador do circuito fazer a divisão de ônibus, os coordenadores e assistentes de congregação visualizam:
+Os coordenadores e assistentes de congregação visualizam:
 
-- Em qual(is) ônibus estão alocados, por dia do evento
-- Quantos assentos têm em cada ônibus
-- Com quais congregações compartilham cada ônibus
+- Quantos lugares livres há em cada dia do evento
+- Em qual ônibus e poltrona está cada passageiro da própria congregação, por dia
+- Com quais congregações compartilham cada ônibus, sem ver os passageiros delas
 - Essa informação é essencial para o planejamento de pontos de parada para embarque/desembarque dos passageiros
-
-#### 2.7.7 Controle Numérico (sem vínculo passageiro-ônibus)
-
-Na versão atual, o controle é **numérico**: o sistema rastreia quantos assentos cada congregação tem em cada ônibus vs. quantos passageiros estão inscritos. Não há atribuição de passageiro individual a um ônibus específico (ex: "João vai no Ônibus 1"). Essa funcionalidade poderá ser adicionada em fase futura.
 
 ---
 
@@ -421,9 +433,9 @@ Permite que coordenadores e assistentes (tanto do circuito quanto das congregaç
 | 5 | Registrar pagamentos recebidos | Coord. Congregação |
 | 6 | Finalizar lista da congregação | Coord. Congregação |
 | 7 | Acompanhar panorama geral (inscritos, pagamentos) | Coord. Circuito |
-| 8 | Criar ônibus para o dia do evento (nome, capacidade) | Coord. Circuito |
-| 9 | Distribuir cotas de assentos por congregação em cada ônibus | Coord. Circuito |
-| 10 | Congregações visualizam seus ônibus e com quem compartilham | Coord. Congregação |
+| 8 | Criar ônibus para o dia do evento (pode ser antes das inscrições) | Coord. Circuito |
+| 9 | Alocar os passageiros nas poltronas (seção 2.7.5) | Sistema |
+| 10 | Congregações visualizam os ônibus e as poltronas dos seus passageiros e com quem compartilham | Coord. Congregação |
 | 11 | Encerrar inscrições (manual ou automático por prazo) | Coord. Circuito |
 | 12 | Gerar listas e relatórios finais | Coord. Circuito |
 | 13 | Check-in no dia do evento (opcional) | Coord. Congregação |
@@ -441,9 +453,9 @@ Permite que coordenadores e assistentes (tanto do circuito quanto das congregaç
 | 6 | Registrar pagamentos (total ou parcial) | Coord. Congregação |
 | 7 | Finalizar lista da congregação | Coord. Congregação |
 | 8 | Acompanhar panorama geral por dia (quantos na sexta, quantos no sábado, etc.) | Coord. Circuito |
-| 9 | Criar ônibus por dia do evento (nome, capacidade) | Coord. Circuito |
-| 10 | Distribuir cotas de assentos por congregação em cada ônibus (manual ou com sugestão automática) | Coord. Circuito |
-| 11 | Congregações visualizam seus ônibus, vagas e com quem compartilham (para planejar pontos de parada) | Coord. Congregação |
+| 9 | Criar ônibus por dia do evento (pode ser antes das inscrições) | Coord. Circuito |
+| 10 | Alocar os passageiros nas poltronas de cada dia (seção 2.7.5) | Sistema |
+| 11 | Congregações visualizam os ônibus e as poltronas dos seus passageiros e com quem compartilham (para planejar pontos de parada) | Coord. Congregação |
 | 12 | Encerrar inscrições | Coord. Circuito |
 | 13 | Gerar listas por dia (lista de embarque da sexta, lista do sábado, etc.) | Coord. Circuito |
 | 14 | Check-in por dia (opcional) | Coord. Congregação |
@@ -466,15 +478,15 @@ Permite que coordenadores e assistentes (tanto do circuito quanto das congregaç
 11. **Consistência financeira:** O valor pago nunca pode exceder o valor calculado. Se os dias forem reduzidos e o valor pago for maior que o novo valor calculado, o sistema deve alertar sobre crédito/reembolso
 12. **Permissões hierárquicas:** Coordenador do circuito pode fazer tudo que o coordenador da congregação faz, mas não o contrário
 13. **Prazos do evento:** Com o evento aberto, apenas o coordenador do circuito pode alterar o prazo de inscrição (`registrationDeadline`) e o prazo de pagamento (`paymentDeadline`). Assistentes do circuito não têm essa permissão
-14. **Gestão de ônibus — permissão:** Apenas coordenador e assistente do circuito podem criar, editar e remover ônibus e suas alocações de cotas
+14. **Gestão de ônibus — permissão:** Apenas coordenador e assistente do circuito podem criar, editar e remover ônibus e trocar passageiros de poltrona
 15. **Gestão de ônibus — granularidade:** Ônibus são vinculados a um dia do evento (EventDay), não ao evento inteiro. A composição de ônibus pode variar entre os dias
-16. **Gestão de ônibus — capacidade padrão:** Existe uma capacidade padrão configurável (ex: 46 assentos). Cada ônibus pode ter sua capacidade editada individualmente
-17. **Gestão de ônibus — limite de cotas:** A soma das cotas de assentos alocadas em um ônibus não pode exceder a capacidade do ônibus
-18. **Gestão de ônibus — assentos livres:** Se a soma das cotas for menor que a capacidade, os assentos restantes ficam livres. O custo do ônibus é pago integralmente à empresa contratada independente da ocupação
-19. **Gestão de ônibus — compartilhamento:** Um ônibus pode ser compartilhado entre múltiplas congregações, com cotas formais de assentos por congregação
-20. **Gestão de ônibus — visibilidade:** Após a divisão, coordenadores e assistentes de congregação visualizam seus ônibus, cotas e as congregações com quem compartilham. Essa informação é necessária para planejamento de pontos de parada
+16. **Gestão de ônibus — capacidade padrão:** Cada ônibus tem 46 assentos por padrão. O modelo guarda a capacidade de cada ônibus
+17. **Gestão de ônibus — poltrona individual:** Cada passageiro ocupa uma poltrona de um ônibus em cada dia em que viaja, e uma poltrona é de uma única pessoa por dia. Não há cotas por congregação
+18. **Gestão de ônibus — inscrição sem vaga:** A falta de poltrona não impede a inscrição. O passageiro fica sem poltrona naquele dia, e o circuito é alertado. O custo do ônibus é pago integralmente à empresa contratada independente da ocupação
+19. **Gestão de ônibus — compartilhamento:** Um ônibus pode ser compartilhado entre múltiplas congregações, sem limite de assentos por congregação
+20. **Gestão de ônibus — visibilidade:** Coordenadores e assistentes de congregação visualizam os ônibus e as poltronas dos próprios passageiros e as congregações com quem compartilham, sem ver os passageiros delas. Essa informação é necessária para planejamento de pontos de parada
 21. **Gestão de ônibus — valor:** O `ticketPrice` do evento é o valor por assento, já calculado pelo coordenador do circuito a partir do custo do ônibus dividido pela capacidade. O sistema de ônibus é logístico e não altera o cálculo financeiro dos passageiros
-22. **Gestão de ônibus — controle numérico:** Na versão atual, o controle é numérico (cotas de assentos por congregação). Não há atribuição de passageiro individual a ônibus específico
+22. **Gestão de ônibus — alocação automática:** O sistema aloca e libera as poltronas conforme a seção 2.7.5
 
 ---
 
@@ -530,7 +542,7 @@ O sistema é composto por dois backends e um frontend:
 - **EventsModule** — criação, ciclo de vida e configuração de eventos
 - **EventDaysModule** — dias do evento, horários, status por dia
 - **PassengersModule** — cadastro base de passageiros e inscrições por evento/dia
-- **BusesModule** — gestão de ônibus por dia do evento, cotas de assentos por congregação, sugestão automática de alocação
+- **BusesModule** — gestão de ônibus por dia do evento, poltrona por passageiro e alocação automática
 - **PaymentsModule** — registro e controle de pagamentos
 - **ReportsModule** — geração de relatórios e exportações (PDF, XLSX)
 - **NotificationsModule** — alertas e lembretes do sistema
@@ -630,7 +642,7 @@ O sistema é composto por dois backends e um frontend:
 
 ### 8.2 Priorização para MVP
 
-O MVP deve cobrir o fluxo essencial: criar evento (com suporte a multi-dia), cadastrar passageiros (com seleção de dias), registrar pagamentos, gestão de ônibus (criação, cotas por congregação) e visualizar dashboards. Funcionalidades como check-in, importação em lote, modo offline, sugestão automática de alocação de ônibus e tracking em tempo real (Go) serão adicionadas em fases posteriores.
+O MVP deve cobrir o fluxo essencial: criar evento (com suporte a multi-dia), cadastrar passageiros (com seleção de dias), registrar pagamentos, gestão de ônibus (criação, alocação automática de poltronas) e visualizar dashboards. Funcionalidades como check-in, importação em lote, modo offline e tracking em tempo real (Go) serão adicionadas em fases posteriores.
 
 ### 8.3 Observações
 
@@ -647,6 +659,7 @@ O MVP deve cobrir o fluxo essencial: criar evento (com suporte a multi-dia), cad
 |--------|------|-----------|
 | 2.0 | 14/05/2026 | Versão inicial v2: suporte multi-dia, inscrição por dia, cálculo automático de valor |
 | 2.1 | 27/05/2026 | Gestão de Ônibus promovida a requisito funcional (seção 2.7). Detalhamento de ônibus por dia, cotas por congregação, compartilhamento, visibilidade e modelo financeiro. Novas regras de negócio (14-22). Fluxos atualizados. BusesModule adicionado |
+| 2.2 | 23/12/2026 | Poltrona individual por passageiro e dia e alocação automática, no lugar das cotas por congregação (seção 2.7 e regras 14, 16 a 20 e 22), para seguir o redesign (SUC-7, SUC-142) |
 
 ---
 
