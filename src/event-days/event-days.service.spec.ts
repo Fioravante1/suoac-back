@@ -93,15 +93,17 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
 describe('EventDaysService', () => {
   let service: EventDaysService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
+  let auditLogMock: { log: jest.Mock };
 
   beforeEach(async () => {
+    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
     prismaMock = mockDeep<PrismaClientType>();
 
     const module = await Test.createTestingModule({
       providers: [
         EventDaysService,
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditLogService, useValue: auditLogMock },
       ],
     }).compile();
 
@@ -293,6 +295,35 @@ describe('EventDaysService', () => {
 
       expect(result.status).toBe('CANCELLED');
       expect(prismaMock.eventDay.update).not.toHaveBeenCalled();
+    });
+
+    it('deve auditar o cancelamento do evento junto com o do último dia ativo', async () => {
+      prismaMock.eventDay.findUnique.mockResolvedValue(buildEventDayWithEvent({}, { status: 'OPEN' }) as never);
+      prismaMock.eventDay.count.mockResolvedValue(1);
+      prismaMock.eventDay.update.mockResolvedValue(buildEventDay({ status: 'CANCELLED' }) as never);
+
+      await service.cancel(dayId, buildUser());
+
+      expect(auditLogMock.log).toHaveBeenCalledWith('UPDATE', 'Event', eventId, buildUser().sub, {
+        oldValues: { status: 'OPEN' },
+        newValues: { status: 'CANCELLED' },
+      });
+    });
+
+    it('não deve auditar o evento quando ainda resta dia ativo', async () => {
+      prismaMock.eventDay.findUnique.mockResolvedValue(buildEventDayWithEvent() as never);
+      prismaMock.eventDay.count.mockResolvedValue(2);
+      prismaMock.eventDay.update.mockResolvedValue(buildEventDay({ status: 'CANCELLED' }) as never);
+
+      await service.cancel(dayId, buildUser());
+
+      expect(auditLogMock.log).not.toHaveBeenCalledWith(
+        'UPDATE',
+        'Event',
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      );
     });
 
     it('deve travar o evento antes de contar os dias ativos', async () => {

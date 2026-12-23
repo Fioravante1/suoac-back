@@ -246,7 +246,7 @@ export class EventDaysService {
 
     checkCircuitOwnership(user, day.event.circuitId);
 
-    const { result, previousStatus, eventCancelled } = await this.prisma.client.$transaction(async (tx) => {
+    const { result, previousStatus, cancelledEventStatus } = await this.prisma.client.$transaction(async (tx) => {
       await lockEvent(tx, day.eventId);
 
       const current = await tx.eventDay.findUnique({ where: { id }, include: { event: true } });
@@ -262,7 +262,7 @@ export class EventDaysService {
       }
 
       if (current.status === EventDayStatus.CANCELLED) {
-        return { result: current, previousStatus: current.status, eventCancelled: false };
+        return { result: current, previousStatus: current.status, cancelledEventStatus: null };
       }
 
       const activeDaysCount = await tx.eventDay.count({
@@ -271,7 +271,7 @@ export class EventDaysService {
       const updated = await tx.eventDay.update({ where: { id }, data: { status: EventDayStatus.CANCELLED } });
 
       if (activeDaysCount > 1) {
-        return { result: updated, previousStatus: current.status, eventCancelled: false };
+        return { result: updated, previousStatus: current.status, cancelledEventStatus: null };
       }
 
       await tx.event.update({
@@ -283,7 +283,7 @@ export class EventDaysService {
         data: { status: 'PENDING', finalizedById: null, finalizedAt: null },
       });
 
-      return { result: updated, previousStatus: current.status, eventCancelled: true };
+      return { result: updated, previousStatus: current.status, cancelledEventStatus: current.event.status };
     });
 
     if (previousStatus === EventDayStatus.CANCELLED) {
@@ -293,10 +293,16 @@ export class EventDaysService {
 
     this.logger.log(`Dia do evento cancelado — id=${id}, eventId=${day.eventId}`);
 
-    if (eventCancelled) {
+    if (cancelledEventStatus) {
       this.logger.log(
         `Último dia ativo cancelado — eventId=${day.eventId}. Evento transicionado para CANCELLED, status de congregações resetados`,
       );
+      void this.auditLogService
+        .log('UPDATE', 'Event', day.eventId, user.sub, {
+          oldValues: { status: cancelledEventStatus },
+          newValues: { status: EventStatus.CANCELLED },
+        })
+        .catch((err: unknown) => this.logger.error({ err, entityId: day.eventId }, 'Falha ao gravar audit log'));
     }
 
     void this.auditLogService
