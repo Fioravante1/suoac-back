@@ -2,6 +2,7 @@ import { ConflictException, ForbiddenException, NotFoundException, Unprocessable
 import { Test } from '@nestjs/testing';
 import type { FastifyReply } from 'fastify';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { SeatReassignmentService } from '../buses/seat-reassignment.service';
 import { XLSX_CONTENT_TYPE } from '../common/export/export.constants';
 import type { EventPassengerResponse } from './interfaces/event-passenger-response.interface';
 import { EventPassengersController } from './event-passengers.controller';
@@ -65,7 +66,10 @@ describe('EventPassengersController', () => {
 
     const module = await Test.createTestingModule({
       controllers: [EventPassengersController],
-      providers: [{ provide: EventPassengersService, useValue: serviceMock }],
+      providers: [
+        { provide: EventPassengersService, useValue: serviceMock },
+        { provide: SeatReassignmentService, useValue: {} },
+      ],
     }).compile();
 
     controller = module.get(EventPassengersController);
