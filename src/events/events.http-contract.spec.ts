@@ -10,6 +10,7 @@ import { PdfService } from '../common/pdf/pdf.service';
 import { XlsxService } from '../common/xlsx/xlsx.service';
 import { DashboardController } from '../dashboard/dashboard.controller';
 import { DashboardService } from '../dashboard/dashboard.service';
+import { EventOverviewService } from '../dashboard/event-overview.service';
 import type { PrismaClient } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsController } from './events.controller';
@@ -62,6 +63,7 @@ describe('EventsController — contrato HTTP de erros de participação (SUC-102
       providers: [
         EventsService,
         DashboardService,
+        { provide: EventOverviewService, useValue: {} },
         { provide: APP_GUARD, useClass: DynamicRoleGuard },
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: AuditLogService, useValue: auditMock },
