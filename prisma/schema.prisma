@@ -251,10 +251,10 @@ model Account {
 // ============================================================
 
 model Event {
-  id          String      @id @default(uuid()) @db.Uuid
-  title       String      @db.VarChar(200)
-  type        EventType
-  ticketPrice Decimal     @map("ticket_price") @db.Decimal(10, 2)
+  id               String      @id @default(uuid()) @db.Uuid
+  title            String      @db.VarChar(200)
+  type             EventType
+  ticketPrice      Decimal     @map("ticket_price") @db.Decimal(10, 2)
   status           EventStatus @default(DRAFT)
   /// Quando `true` (padrão), todas as congregações ativas do circuito participam do evento.
   /// Quando `false`, apenas as congregações listadas em `participatingCongregations` participam (SUC-102).
@@ -296,7 +296,7 @@ model Event {
   congregationEventStatus    CongregationEventStatus[]
   participatingCongregations EventCongregation[]
   expenses                   Expense[]
-  refunds                 Refund[]
+  refunds                    Refund[]
 
   @@index([circuitId])
   @@index([status])
@@ -339,8 +339,12 @@ model Bus {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  eventPassengerDays EventPassengerDay[]
+
   // O índice único também atende a busca por dia.
   @@unique([eventDayId, number])
+  /// Alvo da relação com a poltrona, que exige ônibus do mesmo dia.
+  @@unique([id, eventDayId])
   @@map("buses")
 }
 
@@ -434,9 +438,18 @@ model EventPassengerDay {
   eventDayId String   @map("event_day_id") @db.Uuid
   eventDay   EventDay @relation(fields: [eventDayId], references: [id], onDelete: Cascade)
 
+  /// Poltrona do dia: ônibus e número, sempre preenchidos juntos (CHECK na migration). Vazios
+  /// quando não há vaga. A relação leva o dia junto para o banco recusar ônibus de outro dia.
+  /// `NoAction`: excluir um ônibus exige liberar as poltronas dele antes.
+  busId      String? @map("bus_id") @db.Uuid
+  bus        Bus?    @relation(fields: [busId, eventDayId], references: [id, eventDayId], onDelete: NoAction, onUpdate: NoAction)
+  seatNumber Int?    @map("seat_number")
+
   @@unique([eventPassengerId, eventDayId])
+  @@unique([busId, seatNumber])
   @@index([eventPassengerId])
   @@index([eventDayId])
+  @@index([eventDayId, busId])
   @@map("event_passenger_days")
 }
 

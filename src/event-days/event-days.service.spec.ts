@@ -264,6 +264,10 @@ describe('EventDaysService', () => {
         where: { id: dayId },
         data: { status: 'CANCELLED' },
       });
+      expect(prismaMock.eventPassengerDay.updateMany).toHaveBeenCalledWith({
+        where: { eventDayId: dayId, busId: { not: null } },
+        data: { busId: null, seatNumber: null },
+      });
     });
 
     it('deve cancelar o último dia ativo e definir evento como CANCELLED com reset de congregações', async () => {

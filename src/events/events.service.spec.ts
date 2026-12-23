@@ -1284,6 +1284,10 @@ describe('EventsService', () => {
 
       expect(result.status).toBe('CANCELLED');
       expect(prismaMock.$transaction).toHaveBeenCalled();
+      expect(prismaMock.eventPassengerDay.updateMany).toHaveBeenCalledWith({
+        where: { eventDay: { eventId }, busId: { not: null } },
+        data: { busId: null, seatNumber: null },
+      });
     });
 
     it('deve ser idempotente quando evento já está CANCELLED', async () => {

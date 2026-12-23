@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuditLogModule } from '../audit-log/audit-log.module';
+import { BusesModule } from '../buses/buses.module';
 import { EncryptionModule } from '../common/encryption/encryption.module';
 import { PdfModule } from '../common/pdf/pdf.module';
 import { XlsxModule } from '../common/xlsx/xlsx.module';
@@ -9,7 +10,15 @@ import { EventPassengersController } from './event-passengers.controller';
 import { EventPassengersService } from './event-passengers.service';
 
 @Module({
-  imports: [PassengersModule, EncryptionModule, CongregationEventStatusModule, PdfModule, XlsxModule, AuditLogModule],
+  imports: [
+    PassengersModule,
+    EncryptionModule,
+    CongregationEventStatusModule,
+    PdfModule,
+    XlsxModule,
+    AuditLogModule,
+    BusesModule,
+  ],
   controllers: [EventPassengersController],
   providers: [EventPassengersService],
   exports: [EventPassengersService],
