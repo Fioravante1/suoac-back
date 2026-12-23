@@ -21,6 +21,7 @@ import { paymentStatusFromAmounts } from '../common/money/payment-status.util';
 import { PdfService } from '../common/pdf/pdf.service';
 import { XlsxService } from '../common/xlsx/xlsx.service';
 import { CongregationEventStatusService } from '../congregation-event-status/congregation-event-status.service';
+import { lockEventPassenger } from '../event-passengers/event-passenger-lock.util';
 import { assertCongregationParticipates, EVENT_PARTICIPATING_CONGREGATIONS } from '../events/event-participation.util';
 import { EventStatus, PaymentStatus, UserRole } from '../generated/prisma/enums';
 import { getEventTypeLabel } from '../events/event-type.util';
@@ -41,6 +42,14 @@ const EVENT_PAYMENT_INCLUDE = {
     },
   },
 } satisfies Prisma.PaymentInclude;
+
+const ENROLLMENT_BALANCE_SELECT = {
+  totalAmount: true,
+  paidAmount: true,
+  paymentStatus: true,
+} satisfies Prisma.EventPassengerSelect;
+
+type EnrollmentBalance = Prisma.EventPassengerGetPayload<{ select: typeof ENROLLMENT_BALANCE_SELECT }>;
 
 @Injectable()
 export class PaymentsService {
@@ -71,29 +80,16 @@ export class PaymentsService {
     checkCongregationPermission(user, ep.congregationId, 'pagamentos');
     await this.congregationEventStatusService.ensureNotFinalized(ep.eventId, ep.congregationId, user, 'pagamentos');
 
-    if (ep.paymentStatus === PaymentStatus.EXEMPT) {
-      throw new UnprocessableEntityException('Passageiro isento de pagamento');
-    }
-
     const paidAtDate = new Date(dto.paidAt);
     if (paidAtDate > new Date()) {
       throw new UnprocessableEntityException('A data do pagamento não pode ser futura');
     }
 
-    const remainingBalance = subtractMoney(ep.totalAmount, ep.paidAmount);
-
-    if (compareMoney(remainingBalance, 0) <= 0) {
-      throw new UnprocessableEntityException('Passageiro já quitou o pagamento');
-    }
-
-    if (compareMoney(dto.amount, remainingBalance) > 0) {
-      throw new UnprocessableEntityException(`Valor excede o saldo restante de R$ ${remainingBalance}`);
-    }
-
-    const newPaidAmount = addMoney(ep.paidAmount, dto.amount);
-    const newPaymentStatus = paymentStatusFromAmounts(newPaidAmount, ep.totalAmount);
-
     const payment = await this.prisma.client.$transaction(async (tx: Prisma.TransactionClient) => {
+      const balance = await this.loadLockedBalance(tx, eventPassengerId);
+      this.ensureAcceptsPayment(balance, dto.amount);
+
+      const newPaidAmount = addMoney(balance.paidAmount, dto.amount);
       const created = await tx.payment.create({
         data: {
           amount: dto.amount,
@@ -108,7 +104,7 @@ export class PaymentsService {
         where: { id: eventPassengerId },
         data: {
           paidAmount: newPaidAmount,
-          paymentStatus: newPaymentStatus,
+          paymentStatus: paymentStatusFromAmounts(newPaidAmount, balance.totalAmount),
         },
       });
 
@@ -415,16 +411,16 @@ export class PaymentsService {
       'pagamentos',
     );
 
-    const newPaidAmount = subtractMoney(payment.eventPassenger.paidAmount, payment.amount);
-    const newPaymentStatus = paymentStatusFromAmounts(newPaidAmount, payment.eventPassenger.totalAmount);
-
     await this.prisma.client.$transaction(async (tx: Prisma.TransactionClient) => {
+      const balance = await this.loadLockedBalance(tx, payment.eventPassengerId);
+      const newPaidAmount = subtractMoney(balance.paidAmount, payment.amount);
+
       await tx.payment.delete({ where: { id } });
       await tx.eventPassenger.update({
         where: { id: payment.eventPassengerId },
         data: {
           paidAmount: newPaidAmount,
-          paymentStatus: newPaymentStatus,
+          paymentStatus: paymentStatusFromAmounts(newPaidAmount, balance.totalAmount),
         },
       });
       await tx.auditLog.create({
@@ -438,6 +434,41 @@ export class PaymentsService {
     this.logger.warn(
       `Pagamento removido — id=${id}, eventPassengerId=${payment.eventPassengerId}, amount=${formatMoney(payment.amount)}`,
     );
+  }
+
+  /**
+   * Total e valor pago lidos com a inscrição travada. Lidos antes, dois pagamentos simultâneos partiam
+   * do mesmo valor: um deles sumia do total, e os dois juntos podiam passar do que era devido.
+   */
+  private async loadLockedBalance(tx: Prisma.TransactionClient, eventPassengerId: string): Promise<EnrollmentBalance> {
+    await lockEventPassenger(tx, eventPassengerId);
+
+    const balance = await tx.eventPassenger.findUnique({
+      where: { id: eventPassengerId },
+      select: ENROLLMENT_BALANCE_SELECT,
+    });
+
+    if (!balance) {
+      throw new NotFoundException('Inscrição não encontrada');
+    }
+
+    return balance;
+  }
+
+  private ensureAcceptsPayment(balance: EnrollmentBalance, amount: number): void {
+    if (balance.paymentStatus === PaymentStatus.EXEMPT) {
+      throw new UnprocessableEntityException('Passageiro isento de pagamento');
+    }
+
+    const remainingBalance = subtractMoney(balance.totalAmount, balance.paidAmount);
+
+    if (compareMoney(remainingBalance, 0) <= 0) {
+      throw new UnprocessableEntityException('Passageiro já quitou o pagamento');
+    }
+
+    if (compareMoney(amount, remainingBalance) > 0) {
+      throw new UnprocessableEntityException(`Valor excede o saldo restante de R$ ${remainingBalance}`);
+    }
   }
 
   private toResponse(payment: {
