@@ -220,6 +220,28 @@ describe('Alocação de poltronas (e2e)', () => {
     await expect(response).resolves.toBe(201);
   });
 
+  it('deve recusar a inscrição quando a congregação sai do evento no meio dela', async () => {
+    const { response } = await ctx.prisma.$transaction(
+      async (tx) => {
+        await tx.event.update({
+          where: { id: eventId },
+          data: {
+            allCongregations: false,
+            participatingCongregations: { create: { congregationId: congregationIds.alfa } },
+          },
+        });
+        const response = enroll([dayIds[0]], congregationIds.beta).then(({ status }) => status);
+        await waitForBlockedConnections(ctx.prisma, 1);
+
+        return { response };
+      },
+      { timeout: 10000 },
+    );
+
+    await expect(response).resolves.toBe(403);
+    await expect(ctx.prisma.eventPassenger.count()).resolves.toBe(0);
+  });
+
   it('deve recusar a inscrição quando o evento é cancelado no meio dela', async () => {
     const [day] = dayIds;
     await createBus(day, 1);

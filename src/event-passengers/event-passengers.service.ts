@@ -80,7 +80,10 @@ const ENROLLMENT_WITH_SEATS = {
 } satisfies Prisma.EventPassengerInclude;
 
 type EnrollmentWithSeats = Prisma.EventPassengerGetPayload<{ include: typeof ENROLLMENT_WITH_SEATS }>;
-const LOCKED_EVENT_INCLUDE = { eventDays: true } satisfies Prisma.EventInclude;
+const LOCKED_EVENT_INCLUDE = {
+  eventDays: true,
+  ...EVENT_PARTICIPATING_CONGREGATIONS,
+} satisfies Prisma.EventInclude;
 
 type LockedEvent = Prisma.EventGetPayload<{ include: typeof LOCKED_EVENT_INCLUDE }>;
 
@@ -170,9 +173,10 @@ export class EventPassengersService {
   }
 
   /**
-   * Grava a inscrição, o pagamento inicial e as poltronas de cada dia. Status, preço e dias são lidos
-   * com o evento travado: um cancelamento no meio não pode deixar inscrição nem poltrona em dia
-   * cancelado. Falta de vaga não é erro, a pessoa fica inscrita sem poltrona.
+   * Grava a inscrição, o pagamento inicial e as poltronas de cada dia. Status, preço, dias e
+   * participação da congregação são lidos com o evento travado: uma mudança no meio não pode deixar
+   * poltrona em dia cancelado nem inscrito de congregação que saiu do evento. Falta de vaga não
+   * é erro, a pessoa fica inscrita sem poltrona.
    */
   private async enroll(
     tx: Prisma.TransactionClient,
@@ -182,6 +186,8 @@ export class EventPassengersService {
     user: JwtPayload,
   ): Promise<EnrollmentWithSeats> {
     const event = await this.loadLockedOpenEvent(tx, eventId);
+    assertCongregationParticipates(event, resolved.congregationId);
+
     const activeDays = event.eventDays.filter((d) => d.status === EventDayStatus.ACTIVE);
     const selectedDayIds = this.resolveSelectedDays(event.type, activeDays, dto.dayIds);
     const totalAmount = multiplyMoney(event.ticketPrice, selectedDayIds.length);
