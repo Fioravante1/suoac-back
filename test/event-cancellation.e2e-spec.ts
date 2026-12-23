@@ -89,4 +89,26 @@ describe('Cancelamento de evento e de dias (e2e)', () => {
       status: EventStatus.CANCELLED,
     });
   });
+
+  it('deve responder 409 e não cancelar quando o evento é encerrado no meio do cancelamento', async () => {
+    const { response } = await ctx.prisma.$transaction(
+      async (tx) => {
+        await tx.event.update({ where: { id: eventId }, data: { status: EventStatus.CLOSED } });
+        const response = request(ctx.app.getHttpServer())
+          .patch(`/events/${eventId}/cancel`)
+          .set('Authorization', `Bearer ${token}`)
+          .then(({ status }) => status);
+        await waitForBlockedConnections(ctx.prisma, 1);
+
+        return { response };
+      },
+      { timeout: 10000 },
+    );
+
+    await expect(response).resolves.toBe(409);
+    await expect(ctx.prisma.event.findUniqueOrThrow({ where: { id: eventId } })).resolves.toMatchObject({
+      status: EventStatus.CLOSED,
+    });
+    await expect(ctx.prisma.eventDay.count({ where: { eventId, status: 'ACTIVE' } })).resolves.toBe(3);
+  });
 });

@@ -615,12 +615,17 @@ export class EventsService {
     try {
       return await this.prisma.client.event.update({ where: { id, status }, data, include: EVENT_CANCELLATION });
     } catch (err: unknown) {
-      if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025')) {
-        throw err;
-      }
-
-      throw new ConflictException('O status do evento mudou nesse meio-tempo. Confira o evento e tente de novo.');
+      throw this.toStatusConflict(err);
     }
+  }
+
+  /** `P2025` numa escrita condicionada ao status quer dizer que ele mudou; outro erro segue como veio. */
+  private toStatusConflict(err: unknown): unknown {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      return new ConflictException('O status do evento mudou nesse meio-tempo. Confira o evento e tente de novo.');
+    }
+
+    return err;
   }
 
   async remove(id: string, user: JwtPayload): Promise<void> {
@@ -633,11 +638,22 @@ export class EventsService {
 
     checkCircuitOwnership(user, existing.circuitId);
 
-    if (existing.status !== EventStatus.DRAFT) {
-      throw new UnprocessableEntityException('Apenas eventos em rascunho podem ser removidos');
-    }
+    // O status é relido com o evento travado: publicado no meio, ele já pode ter inscrições.
+    await this.prisma.client.$transaction(async (tx) => {
+      await lockEvent(tx, id);
 
-    await this.prisma.client.event.delete({ where: { id } });
+      const current = await tx.event.findUnique({ where: { id }, select: { status: true } });
+
+      if (!current) {
+        throw new NotFoundException('Evento não encontrado');
+      }
+
+      if (current.status !== EventStatus.DRAFT) {
+        throw new UnprocessableEntityException('Apenas eventos em rascunho podem ser removidos');
+      }
+
+      await tx.event.delete({ where: { id } });
+    });
 
     this.logger.warn(`Evento removido (hard-delete) — id=${id}`);
     void this.auditLogService
@@ -669,21 +685,26 @@ export class EventsService {
       );
     }
 
-    const [updatedEvent] = await this.prisma.client.$transaction([
-      this.prisma.client.event.update({
-        where: { id },
-        data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.sub },
-        include: EVENT_CANCELLATION,
-      }),
-      this.prisma.client.eventDay.updateMany({
-        where: { eventId: id, status: 'ACTIVE' },
-        data: { status: 'CANCELLED' },
-      }),
-      this.prisma.client.congregationEventStatus.updateMany({
-        where: { eventId: id },
-        data: { status: 'PENDING', finalizedById: null, finalizedAt: null },
-      }),
-    ]);
+    // O status no `where` faz a transação inteira falhar se outra troca aconteceu depois da leitura.
+    const [updatedEvent] = await this.prisma.client
+      .$transaction([
+        this.prisma.client.event.update({
+          where: { id, status: EventStatus.OPEN },
+          data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.sub },
+          include: EVENT_CANCELLATION,
+        }),
+        this.prisma.client.eventDay.updateMany({
+          where: { eventId: id, status: 'ACTIVE' },
+          data: { status: 'CANCELLED' },
+        }),
+        this.prisma.client.congregationEventStatus.updateMany({
+          where: { eventId: id },
+          data: { status: 'PENDING', finalizedById: null, finalizedAt: null },
+        }),
+      ])
+      .catch((err: unknown) => {
+        throw this.toStatusConflict(err);
+      });
 
     this.logger.log(`Evento cancelado — id=${id}. Dias ativos, status de congregações resetados`);
     void this.auditLogService
