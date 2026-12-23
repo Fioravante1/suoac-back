@@ -9,6 +9,7 @@ import {
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
+import { releaseSeats } from '../buses/seat-release.util';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import type { EventDayResponse } from '../event-days/interfaces/event-day-response.interface';
@@ -709,6 +710,7 @@ export class EventsService {
           where: { eventId: id },
           data: { status: 'PENDING', finalizedById: null, finalizedAt: null },
         }),
+        releaseSeats(this.prisma.client, { eventDay: { eventId: id } }),
       ])
       .catch((err: unknown) => {
         throw this.toStatusConflict(err);

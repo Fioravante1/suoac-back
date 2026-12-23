@@ -12,6 +12,7 @@ import type { PrismaClient } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { BusesController } from './buses.controller';
 import { BusesService } from './buses.service';
+import { SeatAllocationService } from './seat-allocation.service';
 
 const JWT_SECRET = 'segredo-de-teste-com-mais-de-32-caracteres';
 const CIRCUIT_ID = '11111111-1111-4111-8111-111111111111';
@@ -31,6 +32,7 @@ describe('POST /events/:eventId/buses — contrato HTTP', () => {
       controllers: [BusesController],
       providers: [
         BusesService,
+        SeatAllocationService,
         AuditLogService,
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: JwtService, useValue: jwtService },
@@ -54,6 +56,7 @@ describe('POST /events/:eventId/buses — contrato HTTP', () => {
     prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
     prismaMock.event.findUnique.mockResolvedValue({ circuitId: CIRCUIT_ID, status: 'OPEN' } as never);
     prismaMock.eventDay.findMany.mockResolvedValue([{ id: DAY_1, status: 'ACTIVE' }] as never);
+    prismaMock.$queryRaw.mockResolvedValue([]);
     (prismaMock.bus.groupBy as unknown as jest.Mock).mockResolvedValue([]);
     prismaMock.bus.createManyAndReturn.mockImplementation(((args: { data: Record<string, unknown>[] }) =>
       Promise.resolve(args.data.map((bus) => ({ ...bus, id: 'bus-1', createdAt: new Date() })))) as never);

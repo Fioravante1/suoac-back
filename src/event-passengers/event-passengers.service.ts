@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { SeatAllocationService } from '../buses/seat-allocation.service';
 import {
   canExportSensitivePassengerData,
   checkCircuitOwnership,
@@ -34,14 +35,17 @@ import { CongregationEventStatusService } from '../congregation-event-status/con
 import type { Prisma } from '../generated/prisma/client';
 import { EventDayStatus, EventStatus, EventType, PaymentStatus } from '../generated/prisma/enums';
 import { assertCongregationParticipates, EVENT_PARTICIPATING_CONGREGATIONS } from '../events/event-participation.util';
+import { lockEventShared } from '../events/event-lock.util';
 import { composeEventTitle } from '../events/event-type.util';
 import { PassengersService } from '../passengers/passengers.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { lockEventPassenger } from './event-passenger-lock.util';
 import type { CreateEventPassengerDto } from './dto/create-event-passenger.dto';
 import type { EventPassengerQueryDto } from './dto/event-passenger-query.dto';
 import type { UpdateEventPassengerDaysDto } from './dto/update-event-passenger-days.dto';
 import type {
   EventPassengerDayResponse,
+  SeatResponse,
   EventPassengerFinancialSummary,
   EventPassengerResponse,
   PaginatedPassengerResponse,
@@ -65,6 +69,24 @@ interface PassengerListExportAuditMetadata {
   totalPassengers: number;
 }
 
+/** Dias da inscrição com o necessário para montar a poltrona na resposta. */
+const ENROLLMENT_DAYS = {
+  include: { eventDay: true, bus: { select: { number: true } } },
+} satisfies Prisma.EventPassenger$eventPassengerDaysArgs;
+
+const ENROLLMENT_WITH_SEATS = {
+  passenger: true,
+  eventPassengerDays: ENROLLMENT_DAYS,
+} satisfies Prisma.EventPassengerInclude;
+
+type EnrollmentWithSeats = Prisma.EventPassengerGetPayload<{ include: typeof ENROLLMENT_WITH_SEATS }>;
+const LOCKED_EVENT_INCLUDE = {
+  eventDays: true,
+  ...EVENT_PARTICIPATING_CONGREGATIONS,
+} satisfies Prisma.EventInclude;
+
+type LockedEvent = Prisma.EventGetPayload<{ include: typeof LOCKED_EVENT_INCLUDE }>;
+
 @Injectable()
 export class EventPassengersService {
   private readonly logger = new Logger(EventPassengersService.name);
@@ -75,6 +97,7 @@ export class EventPassengersService {
     private readonly encryption: EncryptionService,
     private readonly congregationEventStatusService: CongregationEventStatusService,
     private readonly auditLogService: AuditLogService,
+    private readonly seatAllocationService: SeatAllocationService,
     private readonly pdfService: PdfService,
     private readonly xlsxService: XlsxService,
   ) {}
@@ -141,36 +164,49 @@ export class EventPassengersService {
       throw new ConflictException('Já existe um passageiro com este RG inscrito neste evento');
     }
 
+    const created = await this.prisma.client.$transaction((tx) => this.enroll(tx, eventId, dto, resolved, user));
+
+    this.logger.log(
+      `Passageiro inscrito no evento — id=${created.id}, eventId=${eventId}, passengerId=${resolved.passengerId}, payment=${dto.payment?.amount ?? 0}`,
+    );
+    return this.toResponse(created);
+  }
+
+  /**
+   * Grava a inscrição, o pagamento inicial e as poltronas de cada dia. Status, preço, dias e
+   * participação da congregação são lidos com o evento travado: uma mudança no meio não pode deixar
+   * poltrona em dia cancelado nem inscrito de congregação que saiu do evento. Falta de vaga não
+   * é erro, a pessoa fica inscrita sem poltrona.
+   */
+  private async enroll(
+    tx: Prisma.TransactionClient,
+    eventId: string,
+    dto: CreateEventPassengerDto,
+    resolved: { passengerId: string; congregationId: string },
+    user: JwtPayload,
+  ): Promise<EnrollmentWithSeats> {
+    const event = await this.loadLockedOpenEvent(tx, eventId);
+    assertCongregationParticipates(event, resolved.congregationId);
+
     const activeDays = event.eventDays.filter((d) => d.status === EventDayStatus.ACTIVE);
     const selectedDayIds = this.resolveSelectedDays(event.type, activeDays, dto.dayIds);
-
     const totalAmount = multiplyMoney(event.ticketPrice, selectedDayIds.length);
 
     if (dto.payment) {
       this.validateInitialPayment(dto.payment, totalAmount, event.paymentDeadline, user.role);
     }
 
-    const paidAmount = dto.payment ? dto.payment.amount : 0;
+    const paidAmount = dto.payment?.amount ?? 0;
     const paymentStatus = dto.exemptionReason
       ? PaymentStatus.EXEMPT
       : paymentStatusFromAmounts(paidAmount, totalAmount);
 
-    if (dto.payment) {
-      return this.createWithPayment(
-        eventId,
-        user,
-        dto,
-        resolved,
-        selectedDayIds,
-        totalAmount,
-        paidAmount,
-        paymentStatus,
-      );
-    }
+    await this.seatAllocationService.lockDays(tx, selectedDayIds);
 
-    const created = await this.prisma.client.eventPassenger.create({
+    const { id } = await tx.eventPassenger.create({
       data: {
         totalAmount,
+        paidAmount,
         paymentStatus,
         exemptionReason: dto.exemptionReason ?? null,
         observations: dto.observations ?? null,
@@ -182,22 +218,25 @@ export class EventPassengersService {
           create: selectedDayIds.map((dayId) => ({ eventDayId: dayId })),
         },
       },
-      include: {
-        passenger: true,
-        eventPassengerDays: { include: { eventDay: true } },
-      },
+      select: { id: true },
     });
 
-    this.logger.log(
-      `Passageiro inscrito no evento — id=${created.id}, eventId=${eventId}, passengerId=${resolved.passengerId}`,
-    );
-    void this.auditLogService
-      .log('CREATE', 'EventPassenger', created.id, user.sub, {
+    await this.seatAllocationService.fillFreeSeats(tx, selectedDayIds, 'REGISTRATION', user.sub);
+
+    const enrollment = await tx.eventPassenger.findUniqueOrThrow({ where: { id }, include: ENROLLMENT_WITH_SEATS });
+
+    await tx.auditLog.create({
+      data: this.auditLogService.buildCreateData('CREATE', 'EventPassenger', id, user.sub, {
         oldValues: null,
-        newValues: created as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: created.id }, 'Falha ao gravar audit log'));
-    return this.toResponse(created);
+        newValues: enrollment as unknown as Record<string, unknown>,
+      }),
+    });
+
+    if (dto.payment) {
+      await this.createInitialPayment(tx, id, dto.payment, user);
+    }
+
+    return enrollment;
   }
 
   async findByEvent(
@@ -260,7 +299,7 @@ export class EventPassengersService {
         include: {
           passenger: true,
           congregation: { select: { name: true } },
-          eventPassengerDays: { include: { eventDay: true } },
+          eventPassengerDays: ENROLLMENT_DAYS,
         },
       }),
       this.prisma.client.eventPassenger.count({ where: filteredWhere }),
@@ -559,7 +598,7 @@ export class EventPassengersService {
       include: {
         event: { select: { circuitId: true } },
         passenger: true,
-        eventPassengerDays: { include: { eventDay: true } },
+        eventPassengerDays: ENROLLMENT_DAYS,
       },
     });
 
@@ -593,62 +632,66 @@ export class EventPassengersService {
     this.ensureEventOpen(ep.event.status);
     await this.congregationEventStatusService.ensureNotFinalized(ep.eventId, ep.congregationId, user, 'inscrições');
 
-    const activeDays = ep.event.eventDays.filter((d) => d.status === EventDayStatus.ACTIVE);
-    const activeDayIds = new Set(activeDays.map((d) => d.id));
+    const { previous, updated } = await this.prisma.client.$transaction((tx) => this.replaceDays(tx, ep, dto, user));
+
+    this.logger.log(`Dias da inscrição atualizados — id=${id}, days=${dto.dayIds.length}`);
+    void this.auditLogService
+      .log('UPDATE', 'EventPassenger', id, user.sub, {
+        oldValues: previous as unknown as Record<string, unknown>,
+        newValues: updated as unknown as Record<string, unknown>,
+      })
+      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
+    return this.toResponse(updated);
+  }
+
+  /**
+   * Troca os dias mexendo só na diferença: os mantidos conservam poltrona e check-in, a vaga dos
+   * removidos vai para quem espera há mais tempo e os incluídos recebem a primeira poltrona livre.
+   * A diferença e o valor pago são lidos com a inscrição travada, porque outra edição ou um pagamento
+   * pode ter acontecido no meio.
+   */
+  private async replaceDays(
+    tx: Prisma.TransactionClient,
+    target: { id: string; eventId: string },
+    dto: UpdateEventPassengerDaysDto,
+    user: JwtPayload,
+  ): Promise<{ previous: EnrollmentWithSeats; updated: EnrollmentWithSeats }> {
+    const { id, eventId } = target;
+    const event = await this.loadLockedOpenEvent(tx, eventId);
+    const activeDayIds = new Set(event.eventDays.filter((d) => d.status === EventDayStatus.ACTIVE).map((d) => d.id));
     const invalidDayId = dto.dayIds.find((dayId) => !activeDayIds.has(dayId));
 
     if (invalidDayId) {
       throw new UnprocessableEntityException(`Dia inválido ou cancelado: ${invalidDayId}`);
     }
 
-    const newTotalAmount = multiplyMoney(ep.event.ticketPrice, dto.dayIds.length);
+    const previous = await this.loadLockedEnrollment(tx, id);
+    const currentDayIds = previous.eventPassengerDays.map((day) => day.eventDayId);
+    const removedDayIds = currentDayIds.filter((dayId) => !dto.dayIds.includes(dayId));
+    const addedDayIds = dto.dayIds.filter((dayId) => !currentDayIds.includes(dayId));
+    const changedDayIds = [...removedDayIds, ...addedDayIds];
 
-    const newPaymentStatus: PaymentStatus =
-      ep.paymentStatus === PaymentStatus.EXEMPT
-        ? PaymentStatus.EXEMPT
-        : paymentStatusFromAmounts(ep.paidAmount, newTotalAmount);
+    const totalAmount = multiplyMoney(event.ticketPrice, dto.dayIds.length);
+    const isExempt = previous.paymentStatus === PaymentStatus.EXEMPT;
+    const paymentStatus = isExempt ? PaymentStatus.EXEMPT : paymentStatusFromAmounts(previous.paidAmount, totalAmount);
 
-    if (compareMoney(ep.paidAmount, newTotalAmount) > 0 && ep.paymentStatus !== PaymentStatus.EXEMPT) {
+    if (!isExempt && compareMoney(previous.paidAmount, totalAmount) > 0) {
       this.logger.warn(
-        `Crédito detectado após alteração de dias — id=${id}, paidAmount=${formatMoney(ep.paidAmount)}, newTotalAmount=${newTotalAmount}`,
+        `Crédito detectado após alteração de dias — id=${id}, paidAmount=${formatMoney(previous.paidAmount)}, newTotalAmount=${totalAmount}`,
       );
     }
 
-    await this.prisma.client.$transaction([
-      this.prisma.client.eventPassengerDay.deleteMany({
-        where: { eventPassengerId: id },
-      }),
-      this.prisma.client.eventPassengerDay.createMany({
-        data: dto.dayIds.map((dayId) => ({
-          eventPassengerId: id,
-          eventDayId: dayId,
-        })),
-      }),
-      this.prisma.client.eventPassenger.update({
-        where: { id },
-        data: {
-          totalAmount: newTotalAmount,
-          paymentStatus: newPaymentStatus,
-        },
-      }),
-    ]);
-
-    const updated = await this.prisma.client.eventPassenger.findUnique({
-      where: { id },
-      include: {
-        passenger: true,
-        eventPassengerDays: { include: { eventDay: true } },
-      },
+    await this.seatAllocationService.lockDays(tx, changedDayIds);
+    await tx.eventPassengerDay.deleteMany({ where: { eventPassengerId: id, eventDayId: { in: removedDayIds } } });
+    await tx.eventPassengerDay.createMany({
+      data: addedDayIds.map((eventDayId) => ({ eventPassengerId: id, eventDayId })),
     });
+    await tx.eventPassenger.update({ where: { id }, data: { totalAmount, paymentStatus } });
+    await this.seatAllocationService.fillFreeSeats(tx, changedDayIds, 'REGISTRATION', user.sub);
 
-    this.logger.log(`Dias da inscrição atualizados — id=${id}, days=${dto.dayIds.length}`);
-    void this.auditLogService
-      .log('UPDATE', 'EventPassenger', id, user.sub, {
-        oldValues: ep as unknown as Record<string, unknown>,
-        newValues: updated as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
-    return this.toResponse(updated!);
+    const updated = await tx.eventPassenger.findUniqueOrThrow({ where: { id }, include: ENROLLMENT_WITH_SEATS });
+
+    return { previous, updated };
   }
 
   async remove(id: string, user: JwtPayload): Promise<void> {
@@ -669,14 +712,26 @@ export class EventPassengersService {
     this.checkDeadlinePermission(ep.event.registrationDeadline, user.role);
     await this.congregationEventStatusService.ensureNotFinalized(ep.eventId, ep.congregationId, user, 'inscrições');
 
-    await this.prisma.client.eventPassenger.delete({ where: { id } });
+    const removed = await this.prisma.client.$transaction(async (tx) => {
+      await this.loadLockedOpenEvent(tx, ep.eventId);
+
+      const current = await this.loadLockedEnrollment(tx, id);
+      const dayIds = current.eventPassengerDays.map((day) => day.eventDayId);
+
+      await this.seatAllocationService.lockDays(tx, dayIds);
+      await tx.eventPassenger.delete({ where: { id } });
+      await this.seatAllocationService.fillFreeSeats(tx, dayIds, 'REGISTRATION', user.sub);
+
+      return current;
+    });
 
     this.logger.warn(
       `Inscrição removida (hard-delete) — id=${id}, eventId=${ep.eventId}, passengerId=${ep.passengerId}`,
     );
     void this.auditLogService
       .log('DELETE', 'EventPassenger', id, user.sub, {
-        oldValues: ep as unknown as Record<string, unknown>,
+        // Sem o cadastro da pessoa: o `passengerId` basta, e o cadastro continua existindo.
+        oldValues: { ...removed, passenger: undefined },
         newValues: null,
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
@@ -748,71 +803,56 @@ export class EventPassengersService {
     }
   }
 
-  private async createWithPayment(
-    eventId: string,
+  private async createInitialPayment(
+    tx: Prisma.TransactionClient,
+    eventPassengerId: string,
+    payment: NonNullable<CreateEventPassengerDto['payment']>,
     user: JwtPayload,
-    dto: CreateEventPassengerDto,
-    resolved: { passengerId: string; congregationId: string },
-    selectedDayIds: string[],
-    totalAmount: string,
-    paidAmount: number,
-    paymentStatus: PaymentStatus,
-  ): Promise<EventPassengerResponse> {
-    const payment = dto.payment!;
-
-    const created = await this.prisma.client.$transaction(async (tx: Prisma.TransactionClient) => {
-      const ep = await tx.eventPassenger.create({
-        data: {
-          totalAmount,
-          paidAmount,
-          paymentStatus,
-          exemptionReason: null,
-          observations: dto.observations ?? null,
-          eventId,
-          passengerId: resolved.passengerId,
-          congregationId: resolved.congregationId,
-          registeredById: user.sub,
-          eventPassengerDays: {
-            create: selectedDayIds.map((dayId) => ({ eventDayId: dayId })),
-          },
-        },
-        include: {
-          passenger: true,
-          eventPassengerDays: { include: { eventDay: true } },
-        },
-      });
-
-      const createdPayment = await tx.payment.create({
-        data: {
-          amount: payment.amount,
-          paidAt: new Date(payment.paidAt),
-          observations: payment.observations ?? null,
-          eventPassengerId: ep.id,
-          registeredById: user.sub,
-        },
-      });
-
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('CREATE', 'EventPassenger', ep.id, user.sub, {
-          oldValues: null,
-          newValues: ep as unknown as Record<string, unknown>,
-        }),
-      });
-
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('CREATE', 'Payment', createdPayment.id, user.sub, {
-          oldValues: null,
-          newValues: createdPayment as unknown as Record<string, unknown>,
-        }),
-      });
-
-      return ep;
+  ): Promise<void> {
+    const created = await tx.payment.create({
+      data: {
+        amount: payment.amount,
+        paidAt: new Date(payment.paidAt),
+        observations: payment.observations ?? null,
+        eventPassengerId,
+        registeredById: user.sub,
+      },
     });
 
-    this.logger.log(
-      `Passageiro inscrito com pagamento — id=${created.id}, eventId=${eventId}, passengerId=${resolved.passengerId}, amount=${payment.amount}`,
-    );
-    return this.toResponse(created);
+    await tx.auditLog.create({
+      data: this.auditLogService.buildCreateData('CREATE', 'Payment', created.id, user.sub, {
+        oldValues: null,
+        newValues: created as unknown as Record<string, unknown>,
+      }),
+    });
+  }
+
+  /** Trava o evento contra mudança de status, preço e dias, e o lê já travado. Só aceita evento aberto. */
+  private async loadLockedOpenEvent(tx: Prisma.TransactionClient, eventId: string): Promise<LockedEvent> {
+    await lockEventShared(tx, eventId);
+
+    const event = await tx.event.findUnique({ where: { id: eventId }, include: LOCKED_EVENT_INCLUDE });
+
+    if (!event) {
+      throw new NotFoundException('Evento não encontrado');
+    }
+
+    this.ensureEventOpen(event.status);
+
+    return event;
+  }
+
+  /** Trava a inscrição contra outra edição, remoção ou pagamento, e a lê já travada. */
+  private async loadLockedEnrollment(tx: Prisma.TransactionClient, id: string): Promise<EnrollmentWithSeats> {
+    await lockEventPassenger(tx, id);
+
+    const enrollment = await tx.eventPassenger.findUnique({ where: { id }, include: ENROLLMENT_WITH_SEATS });
+
+    if (!enrollment) {
+      throw new NotFoundException('Inscrição não encontrada');
+    }
+
+    return enrollment;
   }
 
   private validateCreateInput(dto: CreateEventPassengerDto): void {
@@ -992,6 +1032,9 @@ export class EventPassengersService {
           date: Date;
           label: string;
         };
+        busId: string | null;
+        seatNumber: number | null;
+        bus: { number: number } | null;
       }>;
     },
     congregationName?: string,
@@ -1029,6 +1072,9 @@ export class EventPassengersService {
       date: Date;
       label: string;
     };
+    busId: string | null;
+    seatNumber: number | null;
+    bus: { number: number } | null;
   }): EventPassengerDayResponse {
     return {
       id: day.id,
@@ -1038,7 +1084,20 @@ export class EventPassengersService {
       label: day.eventDay.label,
       checkedIn: day.checkedIn,
       checkedInAt: day.checkedInAt,
+      seat: this.toSeatResponse(day),
     };
+  }
+
+  private toSeatResponse(day: {
+    busId: string | null;
+    seatNumber: number | null;
+    bus: { number: number } | null;
+  }): SeatResponse | null {
+    if (!day.busId || !day.bus || day.seatNumber === null) {
+      return null;
+    }
+
+    return { busId: day.busId, busNumber: day.bus.number, seatNumber: day.seatNumber };
   }
 
   private ensureEventOpen(status: string): void {

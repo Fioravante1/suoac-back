@@ -2,6 +2,7 @@ import { ConflictException, Injectable, Logger, NotFoundException, Unprocessable
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
+import { releaseSeats } from '../buses/seat-release.util';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import {
   EVENT_PARTICIPATING_CONGREGATIONS,
@@ -269,6 +270,7 @@ export class EventDaysService {
         where: { eventId: day.eventId, status: EventDayStatus.ACTIVE },
       });
       const updated = await tx.eventDay.update({ where: { id }, data: { status: EventDayStatus.CANCELLED } });
+      await releaseSeats(tx, { eventDayId: id });
 
       if (activeDaysCount > 1) {
         return { result: updated, previousStatus: current.status, cancelledEventStatus: null };

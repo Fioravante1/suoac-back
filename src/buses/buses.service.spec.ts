@@ -6,6 +6,7 @@ import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import type { PrismaClient } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { BusesService } from './buses.service';
+import { SeatAllocationService } from './seat-allocation.service';
 
 const EVENT_ID = 'event-1';
 const CIRCUIT_ID = 'circuit-1';
@@ -31,9 +32,11 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
 describe('BusesService', () => {
   let service: BusesService;
   let prismaMock: DeepMockProxy<PrismaClient>;
+  let seatAllocationMock: { fillFreeSeats: jest.Mock };
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClient>();
+    seatAllocationMock = { fillFreeSeats: jest.fn().mockResolvedValue(undefined) };
     prismaMock.$transaction.mockImplementation((callback: unknown) =>
       (callback as (tx: unknown) => Promise<unknown>)(prismaMock),
     );
@@ -48,7 +51,12 @@ describe('BusesService', () => {
       Promise.resolve(args.data.map((bus) => ({ ...bus, id: `${bus.eventDayId}-${bus.number}` })).reverse())) as never);
 
     const module = await Test.createTestingModule({
-      providers: [BusesService, AuditLogService, { provide: PrismaService, useValue: { client: prismaMock } }],
+      providers: [
+        BusesService,
+        AuditLogService,
+        { provide: PrismaService, useValue: { client: prismaMock } },
+        { provide: SeatAllocationService, useValue: seatAllocationMock },
+      ],
     }).compile();
 
     service = module.get(BusesService);
@@ -87,6 +95,20 @@ describe('BusesService', () => {
       const result = await service.create(EVENT_ID, dto, buildUser());
 
       expect(result.every((bus) => bus.label === null)).toBe(true);
+    });
+
+    it('deve alocar quem está sem poltrona, por congregação, depois de criar os ônibus', async () => {
+      await service.create(EVENT_ID, dto, buildUser());
+
+      expect(seatAllocationMock.fillFreeSeats).toHaveBeenCalledWith(
+        prismaMock,
+        ['day-1', 'day-2'],
+        'CONGREGATION',
+        'user-1',
+      );
+      expect(prismaMock.bus.createManyAndReturn.mock.invocationCallOrder[0]).toBeLessThan(
+        seatAllocationMock.fillFreeSeats.mock.invocationCallOrder[0]!,
+      );
     });
 
     it('deve registrar um audit log por ônibus', async () => {

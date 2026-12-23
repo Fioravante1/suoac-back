@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DEFAULT_BUS_CAPACITY } from './buses.constants';
 import type { CreateBusesDto } from './dto/create-buses.dto';
 import type { BusResponse } from './interfaces/bus-response.interface';
+import { SeatAllocationService } from './seat-allocation.service';
 
 const CLOSED_TO_BUSES_STATUSES: EventStatus[] = [EventStatus.FINISHED, EventStatus.CANCELLED];
 
@@ -20,6 +21,7 @@ export class BusesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditLogService: AuditLogService,
+    private readonly seatAllocationService: SeatAllocationService,
   ) {}
 
   /**
@@ -28,6 +30,8 @@ export class BusesService {
    * A numeração continua do último ônibus de cada dia. O estado do evento, o dos dias e o último
    * número são lidos com o evento travado, para que dois envios simultâneos não repitam número nem
    * um cancelamento no meio deixe ônibus em dia cancelado.
+   *
+   * Quem já estava inscrito e sem poltrona nesses dias recebe uma, agrupado por congregação.
    */
   async create(eventId: string, dto: CreateBusesDto, user: JwtPayload): Promise<BusResponse[]> {
     const event = await this.prisma.client.event.findUnique({
@@ -69,6 +73,8 @@ export class BusesService {
           }),
         ),
       });
+
+      await this.seatAllocationService.fillFreeSeats(tx, dayIds, 'CONGREGATION', user.sub);
 
       // O banco não garante a ordem do RETURNING; a do contrato é dia do evento e número.
       return responses.sort(

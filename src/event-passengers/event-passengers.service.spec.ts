@@ -2,6 +2,7 @@ import { ConflictException, ForbiddenException, NotFoundException, Unprocessable
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import { AuditLogService } from '../audit-log/audit-log.service';
+import { SeatAllocationService } from '../buses/seat-allocation.service';
 import { EncryptionService } from '../common/encryption/encryption.service';
 import { PdfService } from '../common/pdf/pdf.service';
 import { XlsxService } from '../common/xlsx/xlsx.service';
@@ -65,6 +66,9 @@ interface PrismaEventPassengerDay {
   eventPassengerId: string;
   eventDayId: string;
   eventDay: { dayNumber: number; date: Date; label: string };
+  busId: string | null;
+  seatNumber: number | null;
+  bus: { number: number } | null;
 }
 
 interface PrismaEventPassenger {
@@ -188,6 +192,9 @@ function buildEventPassenger(overrides: Partial<PrismaEventPassenger> = {}): Pri
         eventPassengerId: EP_ID,
         eventDayId: DAY_ID_1,
         eventDay: { dayNumber: 1, date: new Date('2026-06-01'), label: 'Dia 1 - Sábado' },
+        busId: null,
+        seatNumber: null,
+        bus: null,
       },
     ],
   };
@@ -203,9 +210,15 @@ describe('EventPassengersService', () => {
   let pdfServiceMock: jest.Mocked<PdfService>;
   let xlsxServiceMock: jest.Mocked<XlsxService>;
   let auditLogMock: { log: jest.Mock; buildCreateData: jest.Mock };
+  let seatAllocationMock: { lockDays: jest.Mock; fillFreeSeats: jest.Mock };
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
+    seatAllocationMock = {
+      lockDays: jest.fn().mockResolvedValue(undefined),
+      fillFreeSeats: jest.fn().mockResolvedValue(undefined),
+    };
     encryptionMock = {
       encrypt: jest.fn().mockReturnValue(ENCRYPTED_RG),
       decrypt: jest.fn().mockReturnValue(DECRYPTED_RG),
@@ -251,11 +264,18 @@ describe('EventPassengersService', () => {
         { provide: PdfService, useValue: pdfServiceMock },
         { provide: XlsxService, useValue: xlsxServiceMock },
         { provide: AuditLogService, useValue: auditLogMock },
+        { provide: SeatAllocationService, useValue: seatAllocationMock },
       ],
     }).compile();
 
     service = module.get(EventPassengersService);
   });
+
+  /** A inscrição criada é relida depois da alocação, já com as poltronas. */
+  function mockEnrollment(enrollment: PrismaEventPassenger): void {
+    prismaMock.eventPassenger.create.mockResolvedValue(enrollment as never);
+    prismaMock.eventPassenger.findUniqueOrThrow.mockResolvedValue(enrollment as never);
+  }
 
   // ── create ────────────────────────────────────────────────────
   describe('create', () => {
@@ -269,7 +289,7 @@ describe('EventPassengersService', () => {
       prismaMock.passenger.findUnique.mockResolvedValue(passenger);
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(ep as never);
+      mockEnrollment(ep);
 
       const result = await service.create(EVENT_ID, user, { passengerId: PASSENGER_ID });
 
@@ -307,7 +327,7 @@ describe('EventPassengersService', () => {
       prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(ep as never);
+      mockEnrollment(ep);
 
       const result = await service.create(EVENT_ID, user, {
         name: 'João Silva',
@@ -346,7 +366,7 @@ describe('EventPassengersService', () => {
         prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger({ congregationId }));
         prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
         prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-        prismaMock.eventPassenger.create.mockResolvedValue(buildEventPassenger({ congregationId }) as never);
+        mockEnrollment(buildEventPassenger({ congregationId }));
       }
 
       it('deve cadastrar na congregação que o circuito escolheu e inscrever', async () => {
@@ -435,7 +455,7 @@ describe('EventPassengersService', () => {
       prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(ep as never);
+      mockEnrollment(ep);
 
       await service.create(EVENT_ID, user, { passengerId: PASSENGER_ID, dayIds: ['random-id'] });
 
@@ -465,7 +485,7 @@ describe('EventPassengersService', () => {
       prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(ep as never);
+      mockEnrollment(ep);
 
       await service.create(EVENT_ID, user, {
         passengerId: PASSENGER_ID,
@@ -479,6 +499,54 @@ describe('EventPassengersService', () => {
       );
     });
 
+    it('deve alocar as poltronas dos dias e devolvê-las, com null no dia sem vaga', async () => {
+      const [day] = buildEventPassenger().eventPassengerDays as [PrismaEventPassengerDay];
+      prismaMock.event.findUnique.mockResolvedValue(
+        buildEvent({
+          type: 'REGIONAL_CONVENTION',
+          eventDays: [buildEventDay({ id: DAY_ID_1 }), buildEventDay({ id: DAY_ID_2, dayNumber: 2 })],
+        }) as never,
+      );
+      prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
+      prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
+      prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
+      mockEnrollment(
+        buildEventPassenger({
+          eventPassengerDays: [
+            { ...day, busId: 'bus-1', seatNumber: 7, bus: { number: 2 } },
+            { ...day, id: 'epd-2', eventDayId: DAY_ID_2 },
+          ],
+        }),
+      );
+
+      const result = await service.create(EVENT_ID, buildUser(), {
+        passengerId: PASSENGER_ID,
+        dayIds: [DAY_ID_1, DAY_ID_2],
+      });
+
+      expect(seatAllocationMock.fillFreeSeats).toHaveBeenCalledWith(
+        prismaMock,
+        [DAY_ID_1, DAY_ID_2],
+        'REGISTRATION',
+        USER_ID,
+      );
+      expect(result.days.map(({ seat }) => seat)).toEqual([{ busId: 'bus-1', busNumber: 2, seatNumber: 7 }, null]);
+    });
+
+    it('deve recusar quando o evento deixou de estar aberto antes da trava', async () => {
+      prismaMock.event.findUnique
+        .mockResolvedValueOnce(buildEvent() as never)
+        .mockResolvedValueOnce(buildEvent({ status: 'CANCELLED' }) as never);
+      prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
+      prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
+      prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
+
+      await expect(service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID })).rejects.toThrow(
+        UnprocessableEntityException,
+      );
+      expect(prismaMock.eventPassenger.create).not.toHaveBeenCalled();
+    });
+
     it('deve definir paymentStatus como EXEMPT quando exemptionReason é enviado', async () => {
       const user = buildUser();
       const event = buildEvent();
@@ -488,7 +556,7 @@ describe('EventPassengersService', () => {
       prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(ep as never);
+      mockEnrollment(ep);
 
       const result = await service.create(EVENT_ID, user, {
         passengerId: PASSENGER_ID,
@@ -542,7 +610,7 @@ describe('EventPassengersService', () => {
       prismaMock.passenger.findUnique.mockResolvedValue(passenger);
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(ep as never);
+      mockEnrollment(ep);
 
       const result = await service.create(EVENT_ID, user, { passengerId: PASSENGER_ID });
 
@@ -615,7 +683,7 @@ describe('EventPassengersService', () => {
       prismaMock.passenger.findUnique.mockResolvedValue(passenger);
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(buildEventPassenger() as never);
+      mockEnrollment(buildEventPassenger());
 
       await service.create(EVENT_ID, user, { passengerId: PASSENGER_ID });
 
@@ -672,7 +740,7 @@ describe('EventPassengersService', () => {
         prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
         prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
         prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-        prismaMock.eventPassenger.create.mockResolvedValue(buildEventPassenger() as never);
+        mockEnrollment(buildEventPassenger());
 
         await service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID });
 
@@ -779,7 +847,7 @@ describe('EventPassengersService', () => {
       prismaMock.passenger.findUnique.mockResolvedValue(passenger);
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(ep as never);
+      mockEnrollment(ep);
       prismaMock.payment.create.mockResolvedValue({
         id: PAYMENT_ID,
         amount: 25.0,
@@ -791,7 +859,6 @@ describe('EventPassengersService', () => {
         updatedAt: new Date(),
       } as never);
       prismaMock.auditLog.create.mockResolvedValue({} as never);
-      prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
       const result = await service.create(EVENT_ID, user, {
         passengerId: PASSENGER_ID,
@@ -813,7 +880,7 @@ describe('EventPassengersService', () => {
       prismaMock.passenger.findUnique.mockResolvedValue(passenger);
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(ep as never);
+      mockEnrollment(ep);
       prismaMock.payment.create.mockResolvedValue({
         id: PAYMENT_ID,
         amount: 10.0,
@@ -825,7 +892,6 @@ describe('EventPassengersService', () => {
         updatedAt: new Date(),
       } as never);
       prismaMock.auditLog.create.mockResolvedValue({} as never);
-      prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
       const result = await service.create(EVENT_ID, user, {
         passengerId: PASSENGER_ID,
@@ -911,7 +977,7 @@ describe('EventPassengersService', () => {
       prismaMock.passenger.findUnique.mockResolvedValue(passenger);
       prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
       prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
-      prismaMock.eventPassenger.create.mockResolvedValue(ep as never);
+      mockEnrollment(ep);
       prismaMock.payment.create.mockResolvedValue({
         id: PAYMENT_ID,
         amount: 25.0,
@@ -923,7 +989,6 @@ describe('EventPassengersService', () => {
         updatedAt: new Date(),
       } as never);
       prismaMock.auditLog.create.mockResolvedValue({} as never);
-      prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
       const result = await service.create(EVENT_ID, user, {
         passengerId: PASSENGER_ID,
@@ -1226,50 +1291,68 @@ describe('EventPassengersService', () => {
       };
     }
 
-    it('deve substituir dias e recalcular totalAmount', async () => {
-      const user = buildUser();
-      const epWithEvent = buildEpWithEvent();
-      const updatedEp = buildEventPassenger({ totalAmount: 60.0 });
-
+    /** Primeira leitura (autorização), releitura com a inscrição travada e resultado final. */
+    function mockUpdate(locked: Partial<PrismaEventPassenger>, first = buildEpWithEvent()): void {
       prismaMock.eventPassenger.findUnique
-        .mockResolvedValueOnce(epWithEvent as never)
-        .mockResolvedValueOnce(updatedEp as never);
-      prismaMock.$transaction.mockResolvedValue([{}, {}, {}]);
+        .mockResolvedValueOnce(first as never)
+        .mockResolvedValueOnce(buildEventPassenger(locked) as never);
+      prismaMock.event.findUnique.mockResolvedValue(first.event as never);
+      prismaMock.eventPassenger.findUniqueOrThrow.mockResolvedValue(buildEventPassenger() as never);
+    }
 
-      const result = await service.updateDays(EP_ID, { dayIds: [DAY_ID_1, DAY_ID_2] }, user);
+    it('deve mexer só na diferença dos dias e recalcular totalAmount', async () => {
+      const [day] = buildEventPassenger().eventPassengerDays as [PrismaEventPassengerDay];
+      mockUpdate({ eventPassengerDays: [day, { ...day, id: 'epd-2', eventDayId: DAY_ID_2 }] });
+
+      const result = await service.updateDays(EP_ID, { dayIds: [DAY_ID_1, DAY_ID_3] }, buildUser());
 
       expect(result.id).toBe(EP_ID);
-      expect(prismaMock.$transaction).toHaveBeenCalled();
+      expect(prismaMock.eventPassengerDay.deleteMany).toHaveBeenCalledWith({
+        where: { eventPassengerId: EP_ID, eventDayId: { in: [DAY_ID_2] } },
+      });
+      expect(prismaMock.eventPassengerDay.createMany).toHaveBeenCalledWith({
+        data: [{ eventPassengerId: EP_ID, eventDayId: DAY_ID_3 }],
+      });
+      expect(prismaMock.eventPassenger.update).toHaveBeenCalledWith({
+        where: { id: EP_ID },
+        data: { totalAmount: '60.00', paymentStatus: 'PENDING' },
+      });
+      expect(seatAllocationMock.fillFreeSeats).toHaveBeenCalledWith(
+        prismaMock,
+        [DAY_ID_2, DAY_ID_3],
+        'REGISTRATION',
+        USER_ID,
+      );
     });
 
-    it('deve recalcular paymentStatus para PARTIAL quando paidAmount parcial', async () => {
-      const user = buildUser();
-      const epWithEvent = buildEpWithEvent({ paidAmount: 30 });
-      const updatedEp = buildEventPassenger({ totalAmount: 60.0, paidAmount: 30, paymentStatus: 'PARTIAL' });
+    it('deve recalcular paymentStatus com o valor pago lido depois da trava', async () => {
+      mockUpdate({ paidAmount: 30 }, buildEpWithEvent({ paidAmount: 0 }));
 
-      prismaMock.eventPassenger.findUnique
-        .mockResolvedValueOnce(epWithEvent as never)
-        .mockResolvedValueOnce(updatedEp as never);
-      prismaMock.$transaction.mockResolvedValue([{}, {}, {}]);
+      await service.updateDays(EP_ID, { dayIds: [DAY_ID_1, DAY_ID_2] }, buildUser());
 
-      const result = await service.updateDays(EP_ID, { dayIds: [DAY_ID_1, DAY_ID_2] }, user);
-
-      expect(result.paymentStatus).toBe('PARTIAL');
+      expect(prismaMock.eventPassenger.update).toHaveBeenCalledWith({
+        where: { id: EP_ID },
+        data: { totalAmount: '60.00', paymentStatus: 'PARTIAL' },
+      });
     });
 
     it('deve manter EXEMPT inalterado ao atualizar dias', async () => {
-      const user = buildUser();
-      const epWithEvent = buildEpWithEvent({ paymentStatus: 'EXEMPT' });
-      const updatedEp = buildEventPassenger({ paymentStatus: 'EXEMPT' });
+      mockUpdate({ paymentStatus: 'EXEMPT' });
 
-      prismaMock.eventPassenger.findUnique
-        .mockResolvedValueOnce(epWithEvent as never)
-        .mockResolvedValueOnce(updatedEp as never);
-      prismaMock.$transaction.mockResolvedValue([{}, {}, {}]);
+      await service.updateDays(EP_ID, { dayIds: [DAY_ID_1] }, buildUser());
 
-      const result = await service.updateDays(EP_ID, { dayIds: [DAY_ID_1] }, user);
+      expect(prismaMock.eventPassenger.update).toHaveBeenCalledWith({
+        where: { id: EP_ID },
+        data: { totalAmount: '30.00', paymentStatus: 'EXEMPT' },
+      });
+    });
 
-      expect(result.paymentStatus).toBe('EXEMPT');
+    it('deve lançar NotFoundException quando a inscrição foi removida antes da trava', async () => {
+      const first = buildEpWithEvent();
+      prismaMock.eventPassenger.findUnique.mockResolvedValueOnce(first as never).mockResolvedValueOnce(null);
+      prismaMock.event.findUnique.mockResolvedValue(first.event as never);
+
+      await expect(service.updateDays(EP_ID, { dayIds: [DAY_ID_1] }, buildUser())).rejects.toThrow(NotFoundException);
     });
 
     it('deve lançar NotFoundException quando inscrição não existe', async () => {
@@ -1292,7 +1375,9 @@ describe('EventPassengersService', () => {
 
     it('deve lançar UnprocessableEntityException quando dia inválido', async () => {
       const user = buildUser();
-      prismaMock.eventPassenger.findUnique.mockResolvedValue(buildEpWithEvent() as never);
+      const epWithEvent = buildEpWithEvent();
+      prismaMock.eventPassenger.findUnique.mockResolvedValue(epWithEvent as never);
+      prismaMock.event.findUnique.mockResolvedValue(epWithEvent.event as never);
 
       await expect(service.updateDays(EP_ID, { dayIds: ['non-existent-day'] }, user)).rejects.toThrow(
         UnprocessableEntityException,
@@ -1323,6 +1408,10 @@ describe('EventPassengersService', () => {
 
   // ── remove ────────────────────────────────────────────────────
   describe('remove', () => {
+    beforeEach(() => {
+      prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+    });
+
     function buildEpWithEventForRemove(overrides: Record<string, unknown> = {}): unknown {
       return {
         id: EP_ID,
@@ -1337,6 +1426,8 @@ describe('EventPassengersService', () => {
         registeredById: USER_ID,
         createdAt: new Date('2026-01-01T00:00:00Z'),
         updatedAt: new Date('2026-01-01T00:00:00Z'),
+        passenger: buildPassenger(),
+        eventPassengerDays: [{ eventDayId: DAY_ID_1 }],
         event: buildEvent({
           registrationDeadline: (overrides.registrationDeadline as Date) ?? FUTURE_DEADLINE,
           status: (overrides.status as string) ?? 'OPEN',
@@ -1351,6 +1442,18 @@ describe('EventPassengersService', () => {
       await service.remove(EP_ID, user);
 
       expect(prismaMock.eventPassenger.delete).toHaveBeenCalledWith({ where: { id: EP_ID } });
+      expect(seatAllocationMock.fillFreeSeats).toHaveBeenCalledWith(prismaMock, [DAY_ID_1], 'REGISTRATION', USER_ID);
+    });
+
+    it('não deve levar o cadastro do passageiro para a auditoria', async () => {
+      prismaMock.eventPassenger.findUnique.mockResolvedValue(buildEpWithEventForRemove() as never);
+
+      await service.remove(EP_ID, buildUser());
+
+      expect(auditLogMock.log).toHaveBeenCalledWith('DELETE', 'EventPassenger', EP_ID, USER_ID, {
+        oldValues: expect.objectContaining({ passengerId: PASSENGER_ID, passenger: undefined }),
+        newValues: null,
+      });
     });
 
     it('deve lançar NotFoundException quando inscrição não existe', async () => {

@@ -8,3 +8,14 @@ import type { Prisma } from '../generated/prisma/client';
 export async function lockEvent(tx: Prisma.TransactionClient, eventId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM events WHERE id = ${eventId}::uuid FOR UPDATE`;
 }
+
+/**
+ * Trava compartilhada do evento (`FOR SHARE`), para quem mexe em poltronas: status, preço e dias do
+ * evento não mudam até o fim da transação, mas inscrições em dias diferentes continuam em paralelo.
+ *
+ * A ordem das travas é sempre evento, inscrição e dias; na ordem inversa, acrescentar um dia ao
+ * evento e inscrever ao mesmo tempo entrariam em deadlock.
+ */
+export async function lockEventShared(tx: Prisma.TransactionClient, eventId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM events WHERE id = ${eventId}::uuid FOR SHARE`;
+}
