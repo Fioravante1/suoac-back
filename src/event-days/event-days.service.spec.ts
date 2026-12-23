@@ -93,15 +93,17 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
 describe('EventDaysService', () => {
   let service: EventDaysService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
+  let auditLogMock: { log: jest.Mock };
 
   beforeEach(async () => {
+    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
     prismaMock = mockDeep<PrismaClientType>();
 
     const module = await Test.createTestingModule({
       providers: [
         EventDaysService,
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditLogService, useValue: auditLogMock },
       ],
     }).compile();
 
@@ -241,6 +243,12 @@ describe('EventDaysService', () => {
 
   // ── cancel ────────────────────────────────────────────────────
   describe('cancel', () => {
+    beforeEach(() => {
+      prismaMock.$transaction.mockImplementation((callback: unknown) =>
+        (callback as (tx: unknown) => Promise<unknown>)(prismaMock),
+      );
+    });
+
     it('deve cancelar um dia ativo quando não é o último', async () => {
       const dayWithEvent = buildEventDayWithEvent({ status: 'ACTIVE' }, { status: 'DRAFT' });
       const cancelled = buildEventDay({ status: 'CANCELLED' });
@@ -264,7 +272,7 @@ describe('EventDaysService', () => {
 
       prismaMock.eventDay.findUnique.mockResolvedValue(dayWithEvent as never);
       prismaMock.eventDay.count.mockResolvedValue(1);
-      prismaMock.$transaction.mockResolvedValue([cancelledDay, {}, { count: 2 }] as never);
+      prismaMock.eventDay.update.mockResolvedValue(cancelledDay as never);
 
       const result = await service.cancel(dayId, buildUser());
 
@@ -286,6 +294,56 @@ describe('EventDaysService', () => {
       const result = await service.cancel(dayId, buildUser());
 
       expect(result.status).toBe('CANCELLED');
+      expect(prismaMock.eventDay.update).not.toHaveBeenCalled();
+    });
+
+    it('deve auditar o cancelamento do evento junto com o do último dia ativo', async () => {
+      prismaMock.eventDay.findUnique.mockResolvedValue(buildEventDayWithEvent({}, { status: 'OPEN' }) as never);
+      prismaMock.eventDay.count.mockResolvedValue(1);
+      prismaMock.eventDay.update.mockResolvedValue(buildEventDay({ status: 'CANCELLED' }) as never);
+
+      await service.cancel(dayId, buildUser());
+
+      expect(auditLogMock.log).toHaveBeenCalledWith('UPDATE', 'Event', eventId, buildUser().sub, {
+        oldValues: { status: 'OPEN' },
+        newValues: { status: 'CANCELLED' },
+      });
+    });
+
+    it('não deve auditar o evento quando ainda resta dia ativo', async () => {
+      prismaMock.eventDay.findUnique.mockResolvedValue(buildEventDayWithEvent() as never);
+      prismaMock.eventDay.count.mockResolvedValue(2);
+      prismaMock.eventDay.update.mockResolvedValue(buildEventDay({ status: 'CANCELLED' }) as never);
+
+      await service.cancel(dayId, buildUser());
+
+      expect(auditLogMock.log).not.toHaveBeenCalledWith(
+        'UPDATE',
+        'Event',
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
+    it('deve travar o evento antes de contar os dias ativos', async () => {
+      prismaMock.eventDay.findUnique.mockResolvedValue(buildEventDayWithEvent() as never);
+      prismaMock.eventDay.count.mockResolvedValue(2);
+      prismaMock.eventDay.update.mockResolvedValue(buildEventDay({ status: 'CANCELLED' }) as never);
+
+      await service.cancel(dayId, buildUser());
+
+      const [lockOrder] = prismaMock.$queryRaw.mock.invocationCallOrder;
+      const [countOrder] = prismaMock.eventDay.count.mock.invocationCallOrder;
+      expect(lockOrder).toBeLessThan(countOrder ?? 0);
+    });
+
+    it('deve recusar quando o evento foi encerrado entre a primeira leitura e o lock', async () => {
+      prismaMock.eventDay.findUnique
+        .mockResolvedValueOnce(buildEventDayWithEvent({}, { status: 'OPEN' }) as never)
+        .mockResolvedValueOnce(buildEventDayWithEvent({}, { status: 'CLOSED' }) as never);
+
+      await expect(service.cancel(dayId, buildUser())).rejects.toThrow(UnprocessableEntityException);
       expect(prismaMock.eventDay.update).not.toHaveBeenCalled();
     });
 
@@ -450,6 +508,22 @@ describe('EventDaysService', () => {
       expect(prismaMock.eventDay.update).toHaveBeenCalledWith({
         where: { id: 'b' },
         data: { dayNumber: 1, label: 'Dia 1 - Sábado' },
+      });
+    });
+
+    it('deve registrar na auditoria os ônibus removidos com o dia', async () => {
+      const bus = { id: 'bus-1', eventDayId: dayId, number: 1, capacity: 46, label: null };
+      prismaMock.eventDay.findUnique.mockResolvedValue(buildEventDayWithEvent() as never);
+      prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+      prismaMock.eventDay.count.mockResolvedValue(2);
+      prismaMock.eventDay.findMany.mockResolvedValue([]);
+      prismaMock.bus.findMany.mockResolvedValue([bus] as never);
+
+      await service.remove(dayId, buildUser());
+
+      expect(auditLogMock.log).toHaveBeenCalledWith('DELETE', 'EventDay', dayId, buildUser().sub, {
+        oldValues: expect.objectContaining({ id: dayId, buses: [bus] }),
+        newValues: { renumberedDays: [] },
       });
     });
 

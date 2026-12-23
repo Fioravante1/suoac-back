@@ -1327,6 +1327,15 @@ describe('EventsService', () => {
       await expect(service.cancel('id-inexistente', buildUser())).rejects.toThrow(NotFoundException);
     });
 
+    it('deve lançar ConflictException quando o status muda depois da leitura', async () => {
+      prismaMock.event.findUnique.mockResolvedValue(buildPrismaEvent({ status: 'OPEN' }) as never);
+      prismaMock.$transaction.mockRejectedValue(
+        new Prisma.PrismaClientKnownRequestError('não encontrado', { code: 'P2025', clientVersion: '7' }),
+      );
+
+      await expect(service.cancel(eventId, buildUser())).rejects.toThrow(ConflictException);
+    });
+
     it('deve usar $transaction para atomicidade', async () => {
       const event = buildPrismaEvent({ status: 'OPEN' });
       const cancelledEvent = buildPrismaEvent({ status: 'CANCELLED' });
@@ -1354,6 +1363,21 @@ describe('EventsService', () => {
 
   // ── remove ────────────────────────────────────────────────────
   describe('remove', () => {
+    beforeEach(() => {
+      prismaMock.$transaction.mockImplementation((callback: unknown) =>
+        (callback as (tx: unknown) => Promise<unknown>)(prismaMock),
+      );
+    });
+
+    it('deve recusar quando o evento foi publicado depois da primeira leitura', async () => {
+      prismaMock.event.findUnique
+        .mockResolvedValueOnce(buildPrismaEvent({ status: 'DRAFT' }) as never)
+        .mockResolvedValueOnce(buildPrismaEvent({ status: 'OPEN' }) as never);
+
+      await expect(service.remove(eventId, buildUser())).rejects.toThrow(UnprocessableEntityException);
+      expect(prismaMock.event.delete).not.toHaveBeenCalled();
+    });
+
     it('deve remover evento em DRAFT', async () => {
       const event = buildPrismaEvent({ status: 'DRAFT' });
 
@@ -1662,7 +1686,6 @@ describe('EventsService', () => {
       prismaMock.event.findUnique.mockResolvedValue(existing as never);
       prismaMock.$transaction.mockImplementation(async (cb: unknown) => {
         const tx = mockDeep<PrismaClientType>();
-        tx.$executeRaw.mockResolvedValue(1);
         tx.event.findUnique.mockResolvedValue(existing as never);
         tx.congregation.findMany.mockResolvedValue([{ id: congA }] as never);
         tx.eventPassenger.findMany.mockResolvedValue([]);

@@ -53,6 +53,7 @@
   EventPassenger ||--o{ EventPassengerDay : attends
   EventPassenger ||--o{ Payment : receives
   EventDay ||--o{ EventPassengerDay : scheduled
+  EventDay ||--o{ Bus : has
 
   Circuit {
     uuid id PK
@@ -122,6 +123,16 @@
     string departure_time
     string return_time
     enum status
+  }
+
+  Bus {
+    uuid id PK
+    uuid event_day_id FK
+    int number
+    int capacity
+    string label
+    datetime created_at
+    datetime updated_at
   }
 
   Passenger {

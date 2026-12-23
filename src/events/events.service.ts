@@ -22,6 +22,7 @@ import type { TransitionEventStatusDto } from './dto/transition-event-status.dto
 import type { UpdateEventDto } from './dto/update-event.dto';
 import { addEventDays, countEventDays, MAX_OTHER_EVENT_DAYS, requiresEndDate, usesEndDate } from './event-type.util';
 import { endOfDayInEventTimezone, notEndedEventWhere, startOfTodayInEventTimezone } from './event-calendar.util';
+import { lockEvent } from './event-lock.util';
 import {
   buildParticipatingEventFilter,
   EVENT_PARTICIPATING_CONGREGATIONS,
@@ -614,12 +615,17 @@ export class EventsService {
     try {
       return await this.prisma.client.event.update({ where: { id, status }, data, include: EVENT_CANCELLATION });
     } catch (err: unknown) {
-      if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025')) {
-        throw err;
-      }
-
-      throw new ConflictException('O status do evento mudou nesse meio-tempo. Confira o evento e tente de novo.');
+      throw this.toStatusConflict(err);
     }
+  }
+
+  /** `P2025` numa escrita condicionada ao status quer dizer que ele mudou; outro erro segue como veio. */
+  private toStatusConflict(err: unknown): unknown {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      return new ConflictException('O status do evento mudou nesse meio-tempo. Confira o evento e tente de novo.');
+    }
+
+    return err;
   }
 
   async remove(id: string, user: JwtPayload): Promise<void> {
@@ -632,16 +638,35 @@ export class EventsService {
 
     checkCircuitOwnership(user, existing.circuitId);
 
-    if (existing.status !== EventStatus.DRAFT) {
-      throw new UnprocessableEntityException('Apenas eventos em rascunho podem ser removidos');
-    }
+    // O status é relido com o evento travado: publicado no meio, ele já pode ter inscrições.
+    const removedBuses = await this.prisma.client.$transaction(async (tx) => {
+      await lockEvent(tx, id);
 
-    await this.prisma.client.event.delete({ where: { id } });
+      const current = await tx.event.findUnique({ where: { id }, select: { status: true } });
+
+      if (!current) {
+        throw new NotFoundException('Evento não encontrado');
+      }
+
+      if (current.status !== EventStatus.DRAFT) {
+        throw new UnprocessableEntityException('Apenas eventos em rascunho podem ser removidos');
+      }
+
+      // Saem em cascata com o evento; a auditoria é o único lugar em que continuam registrados.
+      const buses = await tx.bus.findMany({
+        where: { eventDay: { eventId: id } },
+        orderBy: [{ eventDay: { dayNumber: 'asc' } }, { number: 'asc' }],
+      });
+
+      await tx.event.delete({ where: { id } });
+
+      return buses;
+    });
 
     this.logger.warn(`Evento removido (hard-delete) — id=${id}`);
     void this.auditLogService
       .log('DELETE', 'Event', id, user.sub, {
-        oldValues: existing as unknown as Record<string, unknown>,
+        oldValues: { ...existing, buses: removedBuses },
         newValues: null,
       })
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
@@ -668,21 +693,26 @@ export class EventsService {
       );
     }
 
-    const [updatedEvent] = await this.prisma.client.$transaction([
-      this.prisma.client.event.update({
-        where: { id },
-        data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.sub },
-        include: EVENT_CANCELLATION,
-      }),
-      this.prisma.client.eventDay.updateMany({
-        where: { eventId: id, status: 'ACTIVE' },
-        data: { status: 'CANCELLED' },
-      }),
-      this.prisma.client.congregationEventStatus.updateMany({
-        where: { eventId: id },
-        data: { status: 'PENDING', finalizedById: null, finalizedAt: null },
-      }),
-    ]);
+    // O status no `where` faz a transação inteira falhar se outra troca aconteceu depois da leitura.
+    const [updatedEvent] = await this.prisma.client
+      .$transaction([
+        this.prisma.client.event.update({
+          where: { id, status: EventStatus.OPEN },
+          data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.sub },
+          include: EVENT_CANCELLATION,
+        }),
+        this.prisma.client.eventDay.updateMany({
+          where: { eventId: id, status: 'ACTIVE' },
+          data: { status: 'CANCELLED' },
+        }),
+        this.prisma.client.congregationEventStatus.updateMany({
+          where: { eventId: id },
+          data: { status: 'PENDING', finalizedById: null, finalizedAt: null },
+        }),
+      ])
+      .catch((err: unknown) => {
+        throw this.toStatusConflict(err);
+      });
 
     this.logger.log(`Evento cancelado — id=${id}. Dias ativos, status de congregações resetados`);
     void this.auditLogService
@@ -974,7 +1004,7 @@ export class EventsService {
     congregationIdsInput?: string[],
   ): Promise<EventRecord> {
     return this.prisma.client.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT id FROM events WHERE id = ${eventId}::uuid FOR UPDATE`;
+      await lockEvent(tx, eventId);
 
       const locked = await tx.event.findUnique({ where: { id: eventId }, include: EVENT_CANCELLATION });
 
