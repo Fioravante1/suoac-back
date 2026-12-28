@@ -29,7 +29,7 @@ export class CreateBusesDto {
   @Max(MAX_BUSES_PER_DAY_BATCH)
   quantity!: number;
 
-  /** Empresa ou placa, gravada em todos os ônibus do envio. Vazio vale como não informado. */
+  /** Empresa, gravada em todos os ônibus do envio. Vazio vale como não informado. */
   @IsOptional()
   @Transform(({ value }: { value: unknown }) => toTrimmedOrNull(value))
   @IsString()

@@ -330,7 +330,7 @@ model Bus {
   /// Sequencial dentro do dia, definido pelo sistema: "Ônibus 1", "Ônibus 2".
   number   Int
   capacity Int     @default(46)
-  /// Identificação opcional: empresa ou placa.
+  /// Empresa do ônibus, opcional.
   label    String? @db.VarChar(100)
 
   eventDayId String   @map("event_day_id") @db.Uuid
