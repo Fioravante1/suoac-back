@@ -335,6 +335,7 @@ export class DashboardService {
       paymentBreakdown: this.buildPaymentBreakdown(breakdown),
       pendingPassengers: pendingPassengers.map((ep) => this.toPendingPassengerResponse(ep)),
       totalPendingPassengers,
+      totalOutstanding: this.sumOutstanding(breakdown),
       passengersByDay: this.buildPassengersByDay(event.eventDays, countByDay, freeSeatsByDay),
     };
   }
@@ -396,6 +397,7 @@ export class DashboardService {
       paymentBreakdown: this.buildPaymentBreakdown(breakdown),
       pendingPassengers: pendingPassengers.map((ep) => this.toPendingPassengerResponse(ep)),
       totalPendingPassengers,
+      totalOutstanding: this.sumOutstanding(breakdown),
       passengersByDay: this.buildPassengersByDay(event.eventDays, countByDay, freeSeatsByDay),
     };
   }
@@ -448,6 +450,18 @@ export class DashboardService {
     const totalReceived = addMoney(...billable.map((e) => e._sum.paidAmount));
 
     return { totalPassengers, totalExpected, totalReceived, totalPending: subtractMoney(totalExpected, totalReceived) };
+  }
+
+  /** Só quem deve: o crédito de uma inscrição não paga a dívida de outra. */
+  private sumOutstanding(breakdown: BreakdownEntry[]): string {
+    const owing = breakdown.filter(
+      ({ paymentStatus }) => paymentStatus === PaymentStatus.PENDING || paymentStatus === PaymentStatus.PARTIAL,
+    );
+
+    return subtractMoney(
+      addMoney(...owing.map((e) => e._sum.totalAmount)),
+      addMoney(...owing.map((e) => e._sum.paidAmount)),
+    );
   }
 
   private toStatsResponse(totals: {

@@ -267,6 +267,21 @@ describe('DashboardService', () => {
       expect(result.paymentBreakdown).toEqual({ paid: 3, partial: 2, pending: 4, exempt: 1 });
       expect(result.pendingPassengers).toHaveLength(2);
       expect(result.totalPendingPassengers).toBe(6);
+      expect(result.totalOutstanding).toBe('130.00');
+    });
+
+    it('não deve abater a dívida de um passageiro com o crédito de outro', async () => {
+      setupCongregationMocks();
+      // Ana pagou 80 e passou a dever só 40; Bruno ainda deve 40.
+      (prismaMock.eventPassenger.groupBy as jest.Mock).mockResolvedValue([
+        gb('PAID', 1, 40, 80),
+        gb('PENDING', 1, 40, 0),
+      ]);
+
+      const result = await service.getDashboard(EVENT_ID, buildUser());
+
+      expect(result.stats.totalPending).toBe('0.00');
+      expect(result.totalOutstanding).toBe('40.00');
     });
 
     it('deve retornar dashboard para role de circuito com congregationId no query', async () => {

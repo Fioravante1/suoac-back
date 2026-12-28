@@ -73,6 +73,11 @@ export interface DashboardResponse {
   pendingPassengers: DashboardPendingPassenger[];
   totalPendingPassengers: number;
   /**
+   * Quanto falta receber de quem está pendente ou parcial. Difere de `stats.totalPending`, que é
+   * líquido: nele, o crédito de quem pagou a mais abate a dívida dos outros.
+   */
+  totalOutstanding: string;
+  /**
    * Inscritos por dia do evento, escopado por role (circuito = evento inteiro;
    * congregação = própria congregação). Vazio para eventos de um único dia
    * (assembleia), pois o total de inscritos já atende.
