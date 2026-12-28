@@ -89,6 +89,12 @@ describe('POST /events/:eventId/buses — contrato HTTP', () => {
     expect(response.body).toEqual([expect.objectContaining({ label: null })]);
   });
 
+  it('deve aceitar 50 ônibus no mesmo dia, para um circuito com um ônibus por congregação', async () => {
+    const response = await post({ ...VALID_BODY, quantity: 50 }).expect(201);
+
+    expect(response.body).toHaveLength(50);
+  });
+
   it.each([
     ['eventDayIds', { quantity: 1 }],
     ['eventDayIds', { ...VALID_BODY, eventDayIds: [] }],
@@ -97,7 +103,7 @@ describe('POST /events/:eventId/buses — contrato HTTP', () => {
     ['eventDayIds', { ...VALID_BODY, eventDayIds: ['nao-e-uuid'] }],
     ['quantity', { eventDayIds: [DAY_1] }],
     ['quantity', { ...VALID_BODY, quantity: 0 }],
-    ['quantity', { ...VALID_BODY, quantity: 6 }],
+    ['quantity', { ...VALID_BODY, quantity: 51 }],
     ['quantity', { ...VALID_BODY, quantity: 1.5 }],
     ['label', { ...VALID_BODY, label: 'a'.repeat(101) }],
     ['label', { ...VALID_BODY, label: 123 }],
