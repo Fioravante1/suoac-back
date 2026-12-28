@@ -18,7 +18,7 @@ import {
   pickParticipatingCongregationId,
 } from '../events/event-participation.util';
 import type { Prisma } from '../generated/prisma/client';
-import { CongregationListStatus, EventStatus, PaymentStatus } from '../generated/prisma/enums';
+import { CongregationListStatus, EventDayStatus, EventStatus, PaymentStatus } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
 import type {
   DashboardDayCount,
@@ -31,6 +31,9 @@ import type {
   CongregationFinancialRow,
   FinancialSummaryResponse,
 } from './interfaces/financial-summary-response.interface';
+
+/** Poltronas livres por dia. O dia sem ônibus ou cancelado não entra. */
+type FreeSeatsByDay = ReadonlyMap<string, number>;
 
 interface BreakdownEntry {
   paymentStatus: string;
@@ -285,33 +288,35 @@ export class DashboardService {
 
     const where = { eventId, congregationId };
 
-    const [breakdown, status, pendingPassengers, totalPendingPassengers, passengersByDay] = await Promise.all([
-      this.prisma.client.eventPassenger.groupBy({
-        by: ['paymentStatus'],
-        where,
-        _count: true,
-        _sum: { totalAmount: true, paidAmount: true },
-      }),
-      this.prisma.client.congregationEventStatus.findUnique({
-        where: { congregationId_eventId: { congregationId, eventId } },
-      }),
-      this.prisma.client.eventPassenger.findMany({
-        where: {
-          ...where,
-          paymentStatus: { in: [PaymentStatus.PENDING, PaymentStatus.PARTIAL] },
-        },
-        include: { passenger: { select: { name: true } } },
-        orderBy: { passenger: { name: 'asc' } },
-        take: 5,
-      }),
-      this.prisma.client.eventPassenger.count({
-        where: {
-          ...where,
-          paymentStatus: { in: [PaymentStatus.PENDING, PaymentStatus.PARTIAL] },
-        },
-      }),
-      this.buildPassengersByDay(eventId, event.eventDays, congregationId),
-    ]);
+    const [breakdown, status, pendingPassengers, totalPendingPassengers, countByDay, freeSeatsByDay] =
+      await Promise.all([
+        this.prisma.client.eventPassenger.groupBy({
+          by: ['paymentStatus'],
+          where,
+          _count: true,
+          _sum: { totalAmount: true, paidAmount: true },
+        }),
+        this.prisma.client.congregationEventStatus.findUnique({
+          where: { congregationId_eventId: { congregationId, eventId } },
+        }),
+        this.prisma.client.eventPassenger.findMany({
+          where: {
+            ...where,
+            paymentStatus: { in: [PaymentStatus.PENDING, PaymentStatus.PARTIAL] },
+          },
+          include: { passenger: { select: { name: true } } },
+          orderBy: { passenger: { name: 'asc' } },
+          take: 5,
+        }),
+        this.prisma.client.eventPassenger.count({
+          where: {
+            ...where,
+            paymentStatus: { in: [PaymentStatus.PENDING, PaymentStatus.PARTIAL] },
+          },
+        }),
+        this.countPassengersByDay(eventId, event.eventDays, congregationId),
+        this.loadFreeSeatsByDay(eventId),
+      ]);
 
     const totals = this.computeFinancialTotals(breakdown);
 
@@ -320,7 +325,7 @@ export class DashboardService {
     );
 
     return {
-      event: this.buildEventInfo(event),
+      event: this.buildEventInfo(event, freeSeatsByDay),
       congregation: {
         id: congregation.id,
         name: congregation.name,
@@ -330,7 +335,7 @@ export class DashboardService {
       paymentBreakdown: this.buildPaymentBreakdown(breakdown),
       pendingPassengers: pendingPassengers.map((ep) => this.toPendingPassengerResponse(ep)),
       totalPendingPassengers,
-      passengersByDay,
+      passengersByDay: this.buildPassengersByDay(event.eventDays, countByDay, freeSeatsByDay),
     };
   }
 
@@ -354,7 +359,7 @@ export class DashboardService {
   ): Promise<DashboardResponse> {
     const where = { eventId };
 
-    const [breakdown, pendingPassengers, totalPendingPassengers, passengersByDay] = await Promise.all([
+    const [breakdown, pendingPassengers, totalPendingPassengers, countByDay, freeSeatsByDay] = await Promise.all([
       this.prisma.client.eventPassenger.groupBy({
         by: ['paymentStatus'],
         where,
@@ -376,7 +381,8 @@ export class DashboardService {
           paymentStatus: { in: [PaymentStatus.PENDING, PaymentStatus.PARTIAL] },
         },
       }),
-      this.buildPassengersByDay(eventId, event.eventDays),
+      this.countPassengersByDay(eventId, event.eventDays),
+      this.loadFreeSeatsByDay(eventId),
     ]);
 
     const totals = this.computeFinancialTotals(breakdown);
@@ -384,13 +390,13 @@ export class DashboardService {
     this.logger.debug(`Dashboard (circuito) carregado — eventId=${eventId}, passengers=${totals.totalPassengers}`);
 
     return {
-      event: this.buildEventInfo(event),
+      event: this.buildEventInfo(event, freeSeatsByDay),
       congregation: null,
       stats: this.toStatsResponse(totals),
       paymentBreakdown: this.buildPaymentBreakdown(breakdown),
       pendingPassengers: pendingPassengers.map((ep) => this.toPendingPassengerResponse(ep)),
       totalPendingPassengers,
-      passengersByDay,
+      passengersByDay: this.buildPassengersByDay(event.eventDays, countByDay, freeSeatsByDay),
     };
   }
 
@@ -458,20 +464,23 @@ export class DashboardService {
     };
   }
 
-  private buildEventInfo(event: {
-    id: string;
-    title: string;
-    type: string;
-    status: string;
-    ticketPrice: unknown;
-    registrationDeadline: Date;
-    paymentDeadline: Date;
-    venue: string;
-    address: string | null;
-    city: string | null;
-    state: string | null;
-    eventDays: Array<{ id: string; date: Date; label: string; dayNumber: number; status: string }>;
-  }): DashboardResponse['event'] {
+  private buildEventInfo(
+    event: {
+      id: string;
+      title: string;
+      type: string;
+      status: string;
+      ticketPrice: unknown;
+      registrationDeadline: Date;
+      paymentDeadline: Date;
+      venue: string;
+      address: string | null;
+      city: string | null;
+      state: string | null;
+      eventDays: Array<{ id: string; date: Date; label: string; dayNumber: number; status: string }>;
+    },
+    freeSeatsByDay: FreeSeatsByDay,
+  ): DashboardResponse['event'] {
     return {
       id: event.id,
       title: event.title,
@@ -490,6 +499,7 @@ export class DashboardService {
         label: d.label,
         dayNumber: d.dayNumber,
         status: d.status,
+        freeSeats: freeSeatsByDay.get(d.id) ?? null,
       })),
     };
   }
@@ -514,14 +524,14 @@ export class DashboardService {
     );
   }
 
-  private async buildPassengersByDay(
+  /** Eventos de um único dia (assembleia) não precisam de quebra por dia: o total já atende. */
+  private async countPassengersByDay(
     eventId: string,
-    eventDays: Array<{ id: string; date: Date; label: string; dayNumber: number; status: string }>,
+    eventDays: ReadonlyArray<{ id: string }>,
     congregationId?: string,
-  ): Promise<DashboardDayCount[]> {
-    // Eventos de um único dia (assembleia) não precisam de quebra por dia — o total já atende.
+  ): Promise<ReadonlyMap<string, number>> {
     if (eventDays.length <= 1) {
-      return [];
+      return new Map();
     }
 
     const grouped = await this.prisma.client.eventPassengerDay.groupBy({
@@ -530,7 +540,17 @@ export class DashboardService {
       _count: true,
     });
 
-    const countByDay = new Map<string, number>(grouped.map((g) => [g.eventDayId, g._count]));
+    return new Map(grouped.map((g) => [g.eventDayId, g._count]));
+  }
+
+  private buildPassengersByDay(
+    eventDays: ReadonlyArray<{ id: string; date: Date; label: string; dayNumber: number }>,
+    countByDay: ReadonlyMap<string, number>,
+    freeSeatsByDay: FreeSeatsByDay,
+  ): DashboardDayCount[] {
+    if (eventDays.length <= 1) {
+      return [];
+    }
 
     return eventDays.map((day) => ({
       eventDayId: day.id,
@@ -538,7 +558,32 @@ export class DashboardService {
       label: day.label,
       date: day.date,
       totalPassengers: countByDay.get(day.id) ?? 0,
+      freeSeats: freeSeatsByDay.get(day.id) ?? null,
     }));
+  }
+
+  /**
+   * Poltronas livres do circuito inteiro em cada dia. Os papéis da congregação também recebem este
+   * número, por isso a consulta só conta: nenhum dado de passageiro sai do banco.
+   */
+  private async loadFreeSeatsByDay(eventId: string): Promise<FreeSeatsByDay> {
+    const days = await this.prisma.client.eventDay.findMany({
+      where: { eventId, status: EventDayStatus.ACTIVE, buses: { some: {} } },
+      select: {
+        id: true,
+        buses: { select: { capacity: true } },
+        _count: { select: { eventPassengerDays: { where: { busId: { not: null } } } } },
+      },
+    });
+
+    // Capacidade e ocupação vêm de SQLs separados: uma mudança entre eles não pode dar negativo.
+    return new Map(
+      days.map(({ id, buses, _count }) => {
+        const capacity = buses.reduce((total, bus) => total + bus.capacity, 0);
+
+        return [id, Math.max(0, capacity - _count.eventPassengerDays)];
+      }),
+    );
   }
 
   private toPendingPassengerResponse(ep: {
