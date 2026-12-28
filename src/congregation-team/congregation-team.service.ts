@@ -13,9 +13,13 @@ import { INVITATION } from '../invitations/invitations.constants';
 import { PrismaService } from '../prisma/prisma.service';
 import type { PromoteAssistantDto } from './dto/promote-assistant.dto';
 import type {
+  CongregationTeamMembersResponse,
   CongregationTeamResponse,
   PendingAssistantInvitationResponse,
 } from './interfaces/congregation-team-response.interface';
+
+/** Os papéis da equipe, na ordem em que ela é listada. */
+const TEAM_ROLES = [UserRole.CONGREGATION_COORDINATOR, UserRole.CONGREGATION_ASSISTANT] as const;
 
 interface LoadedCongregation {
   id: string;
@@ -77,6 +81,47 @@ export class CongregationTeamService {
       coordinator,
       assistant,
       pendingInvitation,
+    };
+  }
+
+  /**
+   * Coordenador primeiro, uma vez cada pessoa. Na congregação principal vale o papel do usuário, que
+   * é o que a API autoriza e o que a troca de papel altera: o do vínculo pode ter ficado para trás.
+   * Nas demais, vale o do vínculo.
+   */
+  async getMembers(congregationId: string, user: JwtPayload): Promise<CongregationTeamMembersResponse> {
+    const congregation = await this.loadOwnCongregation(congregationId, user);
+    const isTeamRole = { in: [...TEAM_ROLES] };
+    const users = await this.prisma.client.user.findMany({
+      where: {
+        isActive: true,
+        OR: [
+          { congregationId: congregation.id, role: isTeamRole },
+          { congregations: { some: { congregationId: congregation.id, role: isTeamRole } } },
+        ],
+      },
+      select: {
+        id: true,
+        name: true,
+        role: true,
+        congregationId: true,
+        congregations: { where: { congregationId: congregation.id }, select: { role: true } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const members = users.map(({ id, name, role: mainRole, congregationId: mainId, congregations: [link] }) => {
+      const isMainRole = mainId === congregation.id && TEAM_ROLES.some((teamRole) => teamRole === mainRole);
+
+      return { id, name, role: isMainRole || !link ? mainRole : link.role };
+    });
+
+    this.logger.debug(`Membros da equipe consultados — congregationId=${congregation.id} userId=${user.sub}`);
+
+    return {
+      members: TEAM_ROLES.flatMap((role) =>
+        members.filter((member) => member.role === role).map(({ id, name }) => ({ id, name, role })),
+      ),
     };
   }
 
