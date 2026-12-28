@@ -6,6 +6,17 @@ export interface TeamMemberResponse {
   createdAt: Date;
 }
 
+/** Sem contato: o assistente também lê esta lista. */
+export interface TeamMemberSummaryResponse {
+  id: string;
+  name: string;
+  role: 'CONGREGATION_COORDINATOR' | 'CONGREGATION_ASSISTANT';
+}
+
+export interface CongregationTeamMembersResponse {
+  members: TeamMemberSummaryResponse[];
+}
+
 export interface PendingAssistantInvitationResponse {
   id: string;
   name: string;

@@ -2412,6 +2412,27 @@
           "response": []
         },
         {
+          "name": "Get Congregation Team Members",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team/members",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team",
+                "members"
+              ]
+            },
+            "description": "Lista nome e papel de quem cuida da própria congregação, sem dados de contato. CONGREGATION_COORDINATOR e CONGREGATION_ASSISTANT."
+          },
+          "response": []
+        },
+        {
           "name": "Promote Assistant",
           "request": {
             "method": "POST",
@@ -2933,7 +2954,7 @@
                 "dashboard"
               ]
             },
-            "description": "Retorna o dashboard de uma congregação em um evento. Para roles de congregação, usa a congregação do JWT automaticamente. congregation != null."
+            "description": "Retorna o dashboard de uma congregação em um evento. Para roles de congregação, usa a congregação do JWT automaticamente. congregation != null. event.days[].freeSeats (e passengersByDay[].freeSeats, em evento com mais de um dia) traz os lugares livres do circuito no dia, ou null sem ônibus ou com o dia cancelado. totalOutstanding soma o que falta de quem está pendente ou parcial; stats.totalPending é líquido e desconta créditos."
           },
           "response": []
         },

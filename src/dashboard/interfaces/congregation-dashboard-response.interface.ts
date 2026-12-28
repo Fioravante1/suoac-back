@@ -4,6 +4,11 @@ export interface DashboardEventDayInfo {
   label: string;
   dayNumber: number;
   status: string;
+  /**
+   * Poltronas livres no circuito inteiro nesse dia; `null` quando o dia não tem ônibus ou foi
+   * cancelado. Só a contagem: nada de quem ocupa as outras poltronas.
+   */
+  freeSeats: number | null;
 }
 
 export interface DashboardEventInfo {
@@ -56,6 +61,8 @@ export interface DashboardDayCount {
   label: string;
   date: Date;
   totalPassengers: number;
+  /** O mesmo valor de `event.days[].freeSeats`: do circuito inteiro, não da congregação. */
+  freeSeats: number | null;
 }
 
 export interface DashboardResponse {
@@ -65,6 +72,11 @@ export interface DashboardResponse {
   paymentBreakdown: DashboardPaymentBreakdown;
   pendingPassengers: DashboardPendingPassenger[];
   totalPendingPassengers: number;
+  /**
+   * Quanto falta receber de quem está pendente ou parcial. Difere de `stats.totalPending`, que é
+   * líquido: nele, o crédito de quem pagou a mais abate a dívida dos outros.
+   */
+  totalOutstanding: string;
   /**
    * Inscritos por dia do evento, escopado por role (circuito = evento inteiro;
    * congregação = própria congregação). Vazio para eventos de um único dia
