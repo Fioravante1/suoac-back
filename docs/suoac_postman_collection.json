@@ -1974,15 +1974,39 @@
                   "disabled": true
                 },
                 {
+                  "key": "q",
+                  "value": "12.345.678-9",
+                  "description": "Busca por nome parcial (case-insensitive) ou RG completo, com ou sem pontuação. Com até 4 caracteres de RG (ex.: 1234), busca pelo RG e pelo nome. Preenchido, prevalece sobre name; vazio ou só com espaços, conta como não informado e name volta a valer. Todos os roles.",
+                  "disabled": true
+                },
+                {
                   "key": "name",
                   "value": "joão",
-                  "description": "Busca parcial case-insensitive pelo nome do passageiro. Todos os roles.",
+                  "description": "Busca parcial case-insensitive pelo nome do passageiro. Ignorado quando q vem preenchido; vale quando q está ausente, vazio ou só com espaços. Todos os roles.",
                   "disabled": true
                 },
                 {
                   "key": "eventDayIds",
                   "value": "{{eventDayId}}",
-                  "description": "Filtra inscritos de ao menos um dos dias informados (união). Aceita repetido (eventDayIds=a&eventDayIds=b) ou CSV (eventDayIds=a,b). Todos os roles.",
+                  "description": "Filtra inscritos pelos dias informados, combinados conforme daysMatch (padrão: união). Aceita repetido (eventDayIds=a&eventDayIds=b) ou CSV (eventDayIds=a,b). Todos os roles.",
+                  "disabled": true
+                },
+                {
+                  "key": "daysMatch",
+                  "value": "all",
+                  "description": "Como combinar eventDayIds: any (padrão, ao menos um dos dias) ou all (todos os dias). Outro valor → 400.",
+                  "disabled": true
+                },
+                {
+                  "key": "sort",
+                  "value": "openAmount",
+                  "description": "Ordenação: name (padrão), congregation, openAmount (maior valor em aberto primeiro) ou recent (inscrição mais recente primeiro). Outro valor → 400.",
+                  "disabled": true
+                },
+                {
+                  "key": "withoutSeat",
+                  "value": "true",
+                  "description": "true filtra quem está sem poltrona em ao menos um dia ativo; false não filtra. Outro valor → 400.",
                   "disabled": true
                 }
               ],
@@ -1993,7 +2017,7 @@
                 }
               ]
             },
-            "description": "Lista paginada de passageiros inscritos no evento. Para roles de circuito, cada item inclui congregationName. Filtros (todos opcionais e combináveis com AND): paymentStatus, name e eventDayIds para todos os roles; congregationId apenas para roles de circuito. meta.total reflete os filtros aplicados; financialSummary reflete apenas o escopo (evento + congregação selecionada), sem os filtros de busca. Cada dia em `days` traz `seat`: `{ busId, busNumber, seatNumber }`, ou `null` sem ônibus ou sem vaga (SUC-145)."
+            "description": "Lista paginada de passageiros inscritos no evento. Para roles de circuito, cada item inclui congregationName. Filtros (todos opcionais e combináveis com AND): paymentStatus, q, name, eventDayIds (com daysMatch) e withoutSeat para todos os roles; congregationId apenas para roles de circuito. meta.total reflete os filtros aplicados; financialSummary reflete apenas o escopo (evento + congregação selecionada), sem os filtros de busca. `facets` traz os totais para os filtros: `byStatus` (count, totalAmount, paidAmount e openAmount por PENDING, PARTIAL, PAID e EXEMPT; todos os filtros, menos paymentStatus), `byDay` (dias ativos com going e notGoing; só escopo e busca) e `withoutSeat` (inscritos sem poltrona em ao menos um dia ativo; escopo, busca e dias) (SUC-160). Cada dia em `days` traz `seat`: `{ busId, busNumber, seatNumber }`, ou `null` sem ônibus ou sem vaga (SUC-145)."
           },
           "response": []
         },
