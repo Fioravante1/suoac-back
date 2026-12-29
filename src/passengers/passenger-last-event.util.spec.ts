@@ -30,8 +30,29 @@ describe('findLastEventsByPassengerIds', () => {
 
     const [sql, ...values] = prismaMock.$queryRaw.mock.calls[0]!;
 
+    expect((sql as TemplateStringsArray).join('?')).toContain('event.id <> ?::uuid');
     expect((sql as TemplateStringsArray).join('?')).toContain("event.status <> 'CANCELLED'");
     expect(values).toEqual([['p1'], 'atual']);
+  });
+
+  it('deve escolher o evento de início mais recente, com desempate por id', async () => {
+    prismaMock.$queryRaw.mockResolvedValue([]);
+
+    await findLastEventsByPassengerIds(prismaMock, ['p1'], 'atual');
+
+    const [sql] = prismaMock.$queryRaw.mock.calls[0]!;
+    const query = (sql as TemplateStringsArray).join('?');
+
+    expect(query).toContain('MIN(event_days.date) AS start_date');
+    expect(query).toContain('ORDER BY enrollment.passenger_id, first_day.start_date DESC, event.id DESC');
+  });
+
+  it('deve buscar todos os passageiros numa única consulta', async () => {
+    prismaMock.$queryRaw.mockResolvedValue([]);
+
+    await findLastEventsByPassengerIds(prismaMock, ['p1', 'p2'], 'atual');
+
+    expect(prismaMock.$queryRaw).toHaveBeenCalledTimes(1);
   });
 
   it('não deve consultar o banco sem passageiros', async () => {
