@@ -1,5 +1,12 @@
-import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Logger,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { plainToInstance } from 'class-transformer';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import { SeatAllocationService } from '../buses/seat-allocation.service';
@@ -10,6 +17,7 @@ import { CongregationEventStatusService } from '../congregation-event-status/con
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { PassengersService } from '../passengers/passengers.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { EventPassengerQueryDto } from './dto/event-passenger-query.dto';
 import { EventPassengersService } from './event-passengers.service';
 
 // ── Types ────────────────────────────────────────────────────────
@@ -1077,11 +1085,28 @@ describe('EventPassengersService', () => {
         passengers?: PrismaEventPassenger[];
         count?: number;
         breakdown?: Array<{ paymentStatus: string; _count: number; _sum: { totalAmount: number; paidAmount: number } }>;
+        /** Dias do evento encontrados pela validação do filtro `eventDayIds`. */
+        filterDayIds?: string[];
+        /** Dias ativos, com a contagem de inscritos, lidos para a facet `byDay`. */
+        activeDays?: Array<{ id: string; dayNumber: number; label: string; going: number }>;
       } = {},
     ): void {
       prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
       prismaMock.eventPassenger.findMany.mockResolvedValue((overrides.passengers ?? [buildEventPassenger()]) as never);
       prismaMock.eventPassenger.count.mockResolvedValue(overrides.count ?? 1);
+      // A facet `byDay` usa a transação em lote, que recebe a lista de consultas.
+      (prismaMock.$transaction as unknown as jest.Mock).mockImplementation((queries: Array<Promise<unknown>>) =>
+        Promise.all(queries),
+      );
+      const filterDays = (overrides.filterDayIds ?? []).map((id) => ({ id }));
+      const activeDays = (overrides.activeDays ?? []).map(({ going, ...day }) => ({
+        ...day,
+        _count: { eventPassengerDays: going },
+      }));
+      // A validação do filtro busca por `id`; a facet, por `status`.
+      (prismaMock.eventDay.findMany as unknown as jest.Mock).mockImplementation(
+        ({ where }: { where: { id?: unknown } }) => Promise.resolve(where.id ? filterDays : activeDays),
+      );
       (prismaMock.eventPassenger.groupBy as unknown as jest.Mock).mockResolvedValue(
         overrides.breakdown ?? [
           { paymentStatus: 'PAID', _count: 3, _sum: { totalAmount: 75, paidAmount: 75 } },
@@ -1205,8 +1230,7 @@ describe('EventPassengersService', () => {
 
     it('deve filtrar por dias de evento em combo (união)', async () => {
       const user = buildUser({ role: 'CIRCUIT_COORDINATOR' });
-      setupFindByEventMocks({ passengers: [], count: 0 });
-      prismaMock.eventDay.findMany.mockResolvedValue([{ id: DAY_ID_1 }, { id: DAY_ID_2 }] as never);
+      setupFindByEventMocks({ passengers: [], count: 0, filterDayIds: [DAY_ID_1, DAY_ID_2] });
 
       await service.findByEvent(EVENT_ID, user, { eventDayIds: [DAY_ID_1, DAY_ID_2] });
 
@@ -1222,17 +1246,14 @@ describe('EventPassengersService', () => {
 
     it('deve aceitar dia cancelado que pertence ao evento no filtro', async () => {
       const user = buildUser({ role: 'CIRCUIT_COORDINATOR' });
-      setupFindByEventMocks({ passengers: [], count: 0 });
-      // findMany retorna o dia mesmo cancelado (validação não filtra por status)
-      prismaMock.eventDay.findMany.mockResolvedValue([{ id: DAY_ID_1 }] as never);
+      setupFindByEventMocks({ passengers: [], count: 0, filterDayIds: [DAY_ID_1] });
 
       await expect(service.findByEvent(EVENT_ID, user, { eventDayIds: [DAY_ID_1] })).resolves.toBeDefined();
     });
 
     it('deve lançar UnprocessableEntityException quando um dia não pertence ao evento', async () => {
       const user = buildUser({ role: 'CIRCUIT_COORDINATOR' });
-      setupFindByEventMocks({ passengers: [], count: 0 });
-      prismaMock.eventDay.findMany.mockResolvedValue([{ id: DAY_ID_1 }] as never);
+      setupFindByEventMocks({ passengers: [], count: 0, filterDayIds: [DAY_ID_1] });
 
       await expect(service.findByEvent(EVENT_ID, user, { eventDayIds: [DAY_ID_1, DAY_ID_3] })).rejects.toThrow(
         UnprocessableEntityException,
@@ -1241,8 +1262,7 @@ describe('EventPassengersService', () => {
 
     it('deve combinar filtros (name + paymentStatus + dias) com AND', async () => {
       const user = buildUser({ role: 'CIRCUIT_COORDINATOR' });
-      setupFindByEventMocks({ passengers: [], count: 0 });
-      prismaMock.eventDay.findMany.mockResolvedValue([{ id: DAY_ID_1 }] as never);
+      setupFindByEventMocks({ passengers: [], count: 0, filterDayIds: [DAY_ID_1] });
 
       await service.findByEvent(EVENT_ID, user, { name: 'ana', paymentStatus: 'PENDING', eventDayIds: [DAY_ID_1] });
 
@@ -1283,6 +1303,334 @@ describe('EventPassengersService', () => {
       prismaMock.event.findUnique.mockResolvedValue(null);
 
       await expect(service.findByEvent(EVENT_ID, buildUser(), {})).rejects.toThrow(NotFoundException);
+    });
+
+    describe('busca por q', () => {
+      const circuitUser = buildUser({ role: 'CIRCUIT_COORDINATOR' });
+
+      it.each(['12.345.678-x', '12345678X', '12345678x'])(
+        'deve buscar o RG %s pelo mesmo hash, com ou sem pontuação',
+        async (q) => {
+          setupFindByEventMocks();
+
+          await service.findByEvent(EVENT_ID, circuitUser, { q });
+
+          expect(encryptionMock.hash).toHaveBeenCalledWith('12345678X');
+          expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({ where: { eventId: EVENT_ID, passenger: { rgHash: RG_HASH } } }),
+          );
+        },
+      );
+
+      it('deve buscar 123-4 só pelo hash do RG normalizado', async () => {
+        setupFindByEventMocks();
+
+        await service.findByEvent(EVENT_ID, circuitUser, { q: '123-4' });
+
+        expect(encryptionMock.hash).toHaveBeenCalledWith('1234');
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { eventId: EVENT_ID, passenger: { rgHash: RG_HASH } } }),
+        );
+      });
+
+      it('deve buscar 1234 pelo mesmo hash de 123-4, sem deixar de buscar pelo nome', async () => {
+        setupFindByEventMocks();
+
+        await service.findByEvent(EVENT_ID, circuitUser, { q: '1234' });
+
+        expect(encryptionMock.hash).toHaveBeenCalledWith('1234');
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: {
+              eventId: EVENT_ID,
+              passenger: { OR: [{ rgHash: RG_HASH }, { name: { contains: '1234', mode: 'insensitive' } }] },
+            },
+          }),
+        );
+      });
+
+      it('deve buscar por name quando q vem só com espaços', async () => {
+        setupFindByEventMocks();
+        const query = plainToInstance(EventPassengerQueryDto, { q: '   ', name: 'Maria' });
+
+        await service.findByEvent(EVENT_ID, circuitUser, query);
+
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { eventId: EVENT_ID, passenger: { name: { contains: 'Maria', mode: 'insensitive' } } },
+          }),
+        );
+      });
+
+      it('deve buscar por nome parcial quando q não tem formato de RG', async () => {
+        setupFindByEventMocks();
+
+        await service.findByEvent(EVENT_ID, circuitUser, { q: 'joão' });
+
+        expect(encryptionMock.hash).not.toHaveBeenCalled();
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { eventId: EVENT_ID, passenger: { name: { contains: 'joão', mode: 'insensitive' } } },
+          }),
+        );
+      });
+
+      it('deve dar preferência a q quando q e name vêm juntos', async () => {
+        setupFindByEventMocks();
+
+        await service.findByEvent(EVENT_ID, circuitUser, { q: 'ana', name: 'joão' });
+
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { eventId: EVENT_ID, passenger: { name: { contains: 'ana', mode: 'insensitive' } } },
+          }),
+        );
+      });
+
+      it('deve manter name como busca só por nome, mesmo com formato de RG', async () => {
+        setupFindByEventMocks();
+
+        await service.findByEvent(EVENT_ID, circuitUser, { name: '123456789' });
+
+        expect(encryptionMock.hash).not.toHaveBeenCalled();
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { eventId: EVENT_ID, passenger: { name: { contains: '123456789', mode: 'insensitive' } } },
+          }),
+        );
+      });
+
+      it('não deve registrar o termo buscado nem o hash no log', async () => {
+        setupFindByEventMocks();
+        const debugSpy = jest.spyOn(Logger.prototype, 'debug').mockImplementation();
+
+        await service.findByEvent(EVENT_ID, circuitUser, { q: '12.345.678-x' });
+        const logged = JSON.stringify(debugSpy.mock.calls);
+        debugSpy.mockRestore();
+
+        expect(logged).toContain(EVENT_ID);
+        expect(logged).not.toContain('12.345.678-x');
+        expect(logged).not.toContain('12345678X');
+        expect(logged).not.toContain(RG_HASH);
+      });
+    });
+
+    describe('daysMatch', () => {
+      const circuitUser = buildUser({ role: 'CIRCUIT_COORDINATOR' });
+      const eventDayIds = [DAY_ID_1, DAY_ID_2];
+
+      it('deve unir os dias com daysMatch=any', async () => {
+        setupFindByEventMocks({ filterDayIds: eventDayIds });
+
+        await service.findByEvent(EVENT_ID, circuitUser, { eventDayIds, daysMatch: 'any' });
+
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { eventId: EVENT_ID, eventPassengerDays: { some: { eventDayId: { in: eventDayIds } } } },
+          }),
+        );
+      });
+
+      it('deve exigir todos os dias com daysMatch=all', async () => {
+        setupFindByEventMocks({ filterDayIds: eventDayIds });
+
+        await service.findByEvent(EVENT_ID, circuitUser, { eventDayIds, daysMatch: 'all' });
+
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: {
+              eventId: EVENT_ID,
+              AND: [
+                { eventPassengerDays: { some: { eventDayId: DAY_ID_1 } } },
+                { eventPassengerDays: { some: { eventDayId: DAY_ID_2 } } },
+              ],
+            },
+          }),
+        );
+      });
+
+      it('deve ignorar daysMatch=all quando nenhum dia é informado', async () => {
+        setupFindByEventMocks();
+
+        await service.findByEvent(EVENT_ID, circuitUser, { daysMatch: 'all' });
+
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { eventId: EVENT_ID } }),
+        );
+      });
+    });
+
+    describe('sort', () => {
+      const circuitUser = buildUser({ role: 'CIRCUIT_COORDINATOR' });
+      const byName = [{ passenger: { name: 'asc' } }, { id: 'asc' }];
+
+      it.each([
+        { sort: undefined, orderBy: byName },
+        { sort: 'name' as const, orderBy: byName },
+        { sort: 'congregation' as const, orderBy: [{ congregation: { name: 'asc' } }, ...byName] },
+        { sort: 'recent' as const, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] },
+      ])('deve ordenar por $sort com desempate por id', async ({ sort, orderBy }) => {
+        setupFindByEventMocks();
+
+        await service.findByEvent(EVENT_ID, circuitUser, { sort, page: 3, limit: 10 });
+
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ orderBy, skip: 20, take: 10 }),
+        );
+        expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+      });
+
+      it('deve paginar openAmount no banco, com desempate por nome e id, e devolver na ordem dos IDs', async () => {
+        setupFindByEventMocks({ passengers: ['a', 'b', 'c'].map((id) => buildEventPassenger({ id })) });
+        prismaMock.$queryRaw.mockResolvedValue([{ id: 'c' }, { id: 'a' }]);
+
+        const result = await service.findByEvent(EVENT_ID, circuitUser, { sort: 'openAmount', page: 3, limit: 2 });
+
+        const [sql, ...params] = prismaMock.$queryRaw.mock.calls[0]!;
+        const text = (sql as unknown as string[]).join('?').replace(/\s+/g, ' ');
+        expect(text).toContain(
+          "ORDER BY CASE WHEN ep.payment_status = 'EXEMPT' THEN 0 ELSE GREATEST(0, ep.total_amount - ep.paid_amount) END DESC, lower(p.name) ASC, ep.id ASC LIMIT ? OFFSET ?",
+        );
+        expect(params).toEqual([['a', 'b', 'c'], 2, 4]);
+        expect(result.data.map(({ id }) => id)).toEqual(['c', 'a']);
+      });
+
+      it('deve aplicar escopo e filtros antes de ordenar por openAmount', async () => {
+        setupFindByEventMocks();
+        prismaMock.$queryRaw.mockResolvedValue([{ id: EP_ID }]);
+
+        await service.findByEvent(EVENT_ID, buildUser(), { sort: 'openAmount', paymentStatus: 'PARTIAL' });
+
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith({
+          where: { eventId: EVENT_ID, congregationId: CONGREGATION_ID, paymentStatus: 'PARTIAL' },
+          select: { id: true },
+        });
+      });
+
+      it('não deve consultar a ordenação por openAmount quando nada casa com os filtros', async () => {
+        setupFindByEventMocks({ passengers: [], count: 0 });
+
+        const result = await service.findByEvent(EVENT_ID, circuitUser, { sort: 'openAmount' });
+
+        expect(result.data).toEqual([]);
+        expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('withoutSeat e facets', () => {
+      const circuitUser = buildUser({ role: 'CIRCUIT_COORDINATOR' });
+      const noSeatOnActiveDay = {
+        eventPassengerDays: { some: { busId: null, eventDay: { status: 'ACTIVE' } } },
+      };
+
+      it('deve filtrar quem está sem poltrona só em dia ativo, sem perder o filtro de dias', async () => {
+        setupFindByEventMocks({ filterDayIds: [DAY_ID_1] });
+
+        await service.findByEvent(EVENT_ID, circuitUser, { withoutSeat: true, eventDayIds: [DAY_ID_1] });
+
+        const daysWhere = { eventId: EVENT_ID, eventPassengerDays: { some: { eventDayId: { in: [DAY_ID_1] } } } };
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { AND: [daysWhere, noSeatOnActiveDay] } }),
+        );
+      });
+
+      it('não deve filtrar com withoutSeat=false', async () => {
+        setupFindByEventMocks();
+
+        await service.findByEvent(EVENT_ID, circuitUser, { withoutSeat: false });
+
+        expect(prismaMock.eventPassenger.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { eventId: EVENT_ID } }),
+        );
+      });
+
+      it('deve totalizar por status, sem valor em aberto para isento nem para pago a mais', async () => {
+        setupFindByEventMocks({
+          breakdown: [
+            { paymentStatus: 'PARTIAL', _count: 2, _sum: { totalAmount: 50, paidAmount: 20 } },
+            { paymentStatus: 'PAID', _count: 1, _sum: { totalAmount: 25, paidAmount: 50 } },
+            { paymentStatus: 'EXEMPT', _count: 1, _sum: { totalAmount: 25, paidAmount: 0 } },
+          ],
+        });
+
+        const { facets } = await service.findByEvent(EVENT_ID, circuitUser, {});
+
+        expect(facets.byStatus).toEqual({
+          PENDING: { count: 0, totalAmount: '0.00', paidAmount: '0.00', openAmount: '0.00' },
+          PARTIAL: { count: 2, totalAmount: '50.00', paidAmount: '20.00', openAmount: '30.00' },
+          PAID: { count: 1, totalAmount: '25.00', paidAmount: '50.00', openAmount: '0.00' },
+          EXEMPT: { count: 1, totalAmount: '25.00', paidAmount: '0.00', openAmount: '0.00' },
+        });
+      });
+
+      it('deve contar quem vai e quem não vai em cada dia ativo', async () => {
+        setupFindByEventMocks({
+          count: 10,
+          activeDays: [
+            { id: DAY_ID_1, dayNumber: 1, label: 'Sexta', going: 7 },
+            { id: DAY_ID_2, dayNumber: 2, label: 'Sábado', going: 10 },
+          ],
+        });
+
+        const { facets } = await service.findByEvent(EVENT_ID, circuitUser, {});
+
+        expect(facets.byDay).toEqual([
+          { eventDayId: DAY_ID_1, dayNumber: 1, label: 'Sexta', going: 7, notGoing: 3 },
+          { eventDayId: DAY_ID_2, dayNumber: 2, label: 'Sábado', going: 10, notGoing: 0 },
+        ]);
+      });
+
+      it('deve fechar going e notGoing com o total lido no mesmo snapshot dos dias', async () => {
+        // Fora da transação, a contagem ainda não vê a inscrição que os dias já contam.
+        setupFindByEventMocks({ count: 9 });
+        const snapshotDay = { id: DAY_ID_1, dayNumber: 1, label: 'Sexta', _count: { eventPassengerDays: 10 } };
+        prismaMock.$transaction.mockResolvedValue([10, [snapshotDay]]);
+
+        const { facets } = await service.findByEvent(EVENT_ID, circuitUser, {});
+
+        expect(prismaMock.$transaction).toHaveBeenCalledWith([expect.anything(), expect.anything()], {
+          isolationLevel: 'RepeatableRead',
+        });
+        expect(facets.byDay).toEqual([{ eventDayId: DAY_ID_1, dayNumber: 1, label: 'Sexta', going: 10, notGoing: 0 }]);
+      });
+
+      it('deve aplicar a cada facet só os filtros dela, dentro do escopo da congregação', async () => {
+        setupFindByEventMocks({ filterDayIds: [DAY_ID_1] });
+
+        await service.findByEvent(EVENT_ID, buildUser({ role: 'CONGREGATION_ASSISTANT' }), {
+          q: 'ana',
+          paymentStatus: 'PENDING',
+          eventDayIds: [DAY_ID_1],
+          withoutSeat: true,
+        });
+
+        const scope = { eventId: EVENT_ID, congregationId: CONGREGATION_ID };
+        const search = { ...scope, passenger: { name: { contains: 'ana', mode: 'insensitive' } } };
+        const days = { ...search, eventPassengerDays: { some: { eventDayId: { in: [DAY_ID_1] } } } };
+        const withoutSeat = { AND: [days, noSeatOnActiveDay] };
+        const groupByWheres = (prismaMock.eventPassenger.groupBy as unknown as jest.Mock).mock.calls.map(
+          ([args]: [{ where: unknown }]) => args.where,
+        );
+        const countWheres = prismaMock.eventPassenger.count.mock.calls.map(([args]) => args?.where);
+
+        // Resumo financeiro: só o escopo. byStatus: tudo, menos paymentStatus.
+        expect(groupByWheres).toEqual([scope, withoutSeat]);
+        // Total da lista, facet withoutSeat e base do byDay.
+        expect(countWheres).toHaveLength(3);
+        expect(countWheres).toEqual(
+          expect.arrayContaining([{ ...withoutSeat, paymentStatus: 'PENDING' }, withoutSeat, search]),
+        );
+        expect(prismaMock.eventDay.findMany).toHaveBeenCalledWith({
+          where: { eventId: EVENT_ID, status: 'ACTIVE' },
+          orderBy: { dayNumber: 'asc' },
+          select: {
+            id: true,
+            dayNumber: true,
+            label: true,
+            _count: { select: { eventPassengerDays: { where: { eventPassenger: search } } } },
+          },
+        });
+      });
     });
   });
 
