@@ -1,8 +1,8 @@
 # SUOAC - Sistema Unificado de Ônibus para Assembleias e Congressos
 
 **Documento de Requisitos**
-**Versão:** 2.2
-**Data:** 23/12/2026
+**Versão:** 2.3
+**Data:** 29/12/2026
 
 ---
 
@@ -57,6 +57,12 @@ Facilitar o gerenciamento de inscrições, pagamentos e logística de transporte
 - Poltrona individual por passageiro e dia, no lugar das cotas de assentos por congregação e do controle só numérico (2.7.4)
 - Alocação automática de poltronas, no lugar da sugestão que o coordenador aceitava ou ajustava (2.7.5)
 - Regras de negócio 14, 16 a 20 e 22 reescritas
+
+### 1.6 Mudanças na v2.3
+
+- Importação de lista de passageiros promovida de funcionalidade adicional (4.2) para requisito funcional (2.3.5)
+- Inscrição com pagamento registrado não pode ser removida (2.3.6 e regra 4)
+- Nova regra de negócio 23, sobre a importação
 
 ---
 
@@ -162,6 +168,28 @@ Campos por passageiro:
 - Não permitir RG duplicado no mesmo evento (mesmo passageiro em duas congregações)
 - Alertar se um passageiro for cadastrado sem telefone de contato
 - Validar formato do RG
+
+#### 2.3.5 Importação de Lista
+
+Quem já tem a lista pronta numa planilha inscreve todos de uma vez, sem digitar um a um.
+
+- **Formatos:** `.xlsx` e `.csv`. O `.xls` antigo não é aceito
+- **Privacidade:** a planilha é lida no navegador. Só o nome e o RG de cada linha são enviados ao sistema; o arquivo e as outras colunas, não
+- **Conferência antes de gravar:** cada linha aparece como passageiro novo, já cadastrado, já inscrito no evento ou com problema a corrigir (nome ou RG inválido, ou repetido na planilha)
+- **Já cadastrado:** usa o cadastro que existe, sem trocar o nome pelo da planilha
+- **Já inscrito no evento:** é ignorado. Importar a mesma lista de novo não duplica ninguém
+- **Dias:** os escolhidos na importação valem para todos os passageiros da lista
+- **Valor e status:** valor da passagem do evento × dias escolhidos, com status Pendente
+- **Lugares insuficientes:** a tela avisa, e a importação é aceita. Quem não couber fica sem poltrona, como em qualquer inscrição (seção 2.7.4)
+- **Tudo ou nada:** se a gravação falhar, ninguém da lista fica inscrito
+
+Permissões, prazos e as demais validações são os da inscrição individual.
+
+#### 2.3.6 Remoção de Inscrição
+
+- Uma inscrição **com pagamento registrado não pode ser removida**. É preciso remover os pagamentos antes, para que nenhum valor recebido desapareça junto com a inscrição
+- Sem pagamentos, a inscrição é removida e as poltronas são liberadas (seção 2.7.5)
+- Remover a inscrição não apaga o cadastro base do passageiro
 
 ---
 
@@ -346,9 +374,10 @@ Os coordenadores e assistentes de congregação visualizam:
 - Permitir consultar passageiros e financeiro de eventos anteriores
 - Útil para planejamento: "quantos passageiros tivemos no congresso passado?"
 
-### 4.2 Importação e Exportação em Lote
+### 4.2 Exportação em Lote
 
-- Importar lista de passageiros via planilha (CSV/XLSX) — para congregações que já possuem listas prontas
+> **Nota (v2.3):** A importação de lista foi promovida de sugestão para requisito funcional. Ver [seção 2.3.5](#235-importação-de-lista).
+
 - Exportar dados do evento em formatos variados (PDF, XLSX, CSV)
 
 ### 4.3 Lista de Presença / Check-in
@@ -468,7 +497,7 @@ Permite que coordenadores e assistentes (tanto do circuito quanto das congregaç
 1. **Prazos:** Após o prazo de inscrição, apenas o coordenador do circuito pode adicionar ou remover participantes
 2. **Pagamentos:** Coordenador da congregação só pode registrar pagamentos da sua própria congregação
 3. **Edição de inscrição:** Dados dos participantes (incluindo dias selecionados) podem ser editados enquanto o evento estiver "Aberto para inscrições"
-4. **Cancelamento:** Participante pode ser removido até a data limite definida pelo coordenador do circuito. Após essa data, apenas o coordenador do circuito pode remover
+4. **Cancelamento:** Participante pode ser removido até a data limite definida pelo coordenador do circuito. Após essa data, apenas o coordenador do circuito pode remover. Em qualquer caso, inscrição com pagamento registrado só pode ser removida depois de os pagamentos serem removidos
 5. **Capacidade:** Sistema deve alertar quando atingir 80% e 100% da capacidade (geral e por dia em eventos multi-dia)
 6. **Isenções:** Isenções de pagamento exigem justificativa e ficam registradas com data e responsável
 7. **Duplicatas:** Sistema deve impedir cadastro de RG duplicado no mesmo evento, mesmo entre congregações diferentes
@@ -487,6 +516,7 @@ Permite que coordenadores e assistentes (tanto do circuito quanto das congregaç
 20. **Gestão de ônibus — visibilidade:** Coordenadores e assistentes de congregação visualizam os ônibus e as poltronas dos próprios passageiros e as congregações com quem compartilham, sem ver os passageiros delas. Essa informação é necessária para planejamento de pontos de parada
 21. **Gestão de ônibus — valor:** O `ticketPrice` do evento é o valor por assento, já calculado pelo coordenador do circuito a partir do custo do ônibus dividido pela capacidade. O sistema de ônibus é logístico e não altera o cálculo financeiro dos passageiros
 22. **Gestão de ônibus — alocação automática:** O sistema aloca e libera as poltronas conforme a seção 2.7.5
+23. **Importação de lista:** Segue as regras da inscrição individual e a seção 2.3.5. A falta de lugares gera aviso e não impede a importação
 
 ---
 
@@ -638,11 +668,11 @@ O sistema é composto por dois backends e um frontend:
 4. Criação de wireframes e protótipos de interface
 5. Desenvolvimento do MVP
 6. Deploy e testes com usuários reais
-7. Fase pós-MVP: serviço de tracking em Go, check-in, importação em lote
+7. Fase pós-MVP: serviço de tracking em Go, check-in
 
 ### 8.2 Priorização para MVP
 
-O MVP deve cobrir o fluxo essencial: criar evento (com suporte a multi-dia), cadastrar passageiros (com seleção de dias), registrar pagamentos, gestão de ônibus (criação, alocação automática de poltronas) e visualizar dashboards. Funcionalidades como check-in, importação em lote, modo offline e tracking em tempo real (Go) serão adicionadas em fases posteriores.
+O MVP deve cobrir o fluxo essencial: criar evento (com suporte a multi-dia), cadastrar passageiros (com seleção de dias), registrar pagamentos, gestão de ônibus (criação, alocação automática de poltronas) e visualizar dashboards. Funcionalidades como check-in, modo offline e tracking em tempo real (Go) serão adicionadas em fases posteriores.
 
 ### 8.3 Observações
 
@@ -660,6 +690,7 @@ O MVP deve cobrir o fluxo essencial: criar evento (com suporte a multi-dia), cad
 | 2.0 | 14/05/2026 | Versão inicial v2: suporte multi-dia, inscrição por dia, cálculo automático de valor |
 | 2.1 | 27/05/2026 | Gestão de Ônibus promovida a requisito funcional (seção 2.7). Detalhamento de ônibus por dia, cotas por congregação, compartilhamento, visibilidade e modelo financeiro. Novas regras de negócio (14-22). Fluxos atualizados. BusesModule adicionado |
 | 2.2 | 23/12/2026 | Poltrona individual por passageiro e dia e alocação automática, no lugar das cotas por congregação (seção 2.7 e regras 14, 16 a 20 e 22), para seguir o redesign (SUC-7, SUC-142) |
+| 2.3 | 29/12/2026 | Importação de lista promovida a requisito funcional (seção 2.3.5 e regra 23) e remoção de inscrição com pagamento impedida (seção 2.3.6 e regra 4), para seguir o redesign (SUC-8, SUC-157) |
 
 ---
 
