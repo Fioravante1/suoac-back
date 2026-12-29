@@ -1200,6 +1200,140 @@
       ]
     },
     {
+      "name": "Buses",
+      "item": [
+        {
+          "name": "Create Buses",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Cadastra ônibus em um ou mais dias do evento (SUC-144). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `quantity` (1 a 50) é por dia; `label` (empresa, até 100 caracteres) é opcional. A operação cria todos ou nenhum, e a numeração continua do último ônibus de cada dia. `201` devolve a lista `{ id, eventDayId, number, capacity, label }`, por dia e número. `400` com `field: \"eventDayIds\"` se algum dia não é do evento; `409` com `code: \"EVENT_STATUS_INVALID\"` em evento finalizado ou cancelado e `code: \"EVENT_DAY_CANCELLED\"` em dia cancelado. Quem já estava inscrito e sem poltrona nesses dias recebe uma, agrupado por congregação; quem já tem não é movido (SUC-145).",
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/buses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "buses"
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"eventDayIds\": [\"{{eventDayId}}\"],\n  \"quantity\": 2,\n  \"label\": \"Viação Exemplo\"\n}"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Event Occupancy",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Ocupação do evento por dia e por ônibus (SUC-146). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `200` devolve `days[]` com `eventDayId`, `date`, `label`, `status`, `departureTime`, `returnTime`, `passengers`, `capacity`, `occupied`, `free`, `withoutSeat` e `buses[]` (`id`, `number`, `label`, `capacity`, `occupiedSeats`). Dia sem ônibus vem com `buses: []` e `capacity: 0`; dia cancelado vem com `status: \"CANCELLED\"`. A tela mostra alerta a partir de 80% e crítico a partir de 95% da capacidade. `403` para papel da congregação ou outro circuito; `404` se o evento não existe.",
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/occupancy",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "occupancy"
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Passengers Without Seat",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Quem viaja no dia e está sem poltrona, da inscrição mais antiga para a mais nova (SUC-146). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `200` devolve `data[]` (`eventPassengerId`, `name`, `congregation`, `registeredAt`) e `meta`. Dia sem ônibus devolve todos os inscritos; dia cancelado devolve lista vazia. `400` para paginação inválida (`limit` até 100); `403` para papel da congregação ou outro circuito; `404` se o evento não existe ou o dia não é dele.",
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/days/:eventDayId/passengers-without-seat?page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "days",
+                ":eventDayId",
+                "passengers-without-seat"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                },
+                {
+                  "key": "eventDayId",
+                  "value": "{{eventDayId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Bus Passengers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Passageiros de um ônibus, por poltrona e sem paginação (SUC-146). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `200` devolve `bus`, `day` e `passengers[]` com `eventPassengerId`, `seatNumber`, `name`, `rg`, `congregation`, `paymentStatus` e `eventDayIds` (todos os dias da inscrição). `403` para papel da congregação ou outro circuito; `404` se o ônibus não existe.",
+            "url": {
+              "raw": "{{baseUrl}}/buses/:busId/passengers",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "buses",
+                ":busId",
+                "passengers"
+              ],
+              "variable": [
+                {
+                  "key": "busId",
+                  "value": "{{busId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
       "name": "Users",
       "item": [
         {
@@ -1680,7 +1814,7 @@
                 "value": "application/json"
               }
             ],
-            "description": "Inscreve um passageiro já cadastrado. O passageiro precisa ser do circuito do evento (403 se for de outro circuito); papéis da congregação só inscrevem passageiros da própria congregação (403).",
+            "description": "Inscreve um passageiro já cadastrado. O passageiro precisa ser do circuito do evento (403 se for de outro circuito); papéis da congregação só inscrevem passageiros da própria congregação (403). A inscrição recebe a primeira poltrona livre de cada dia; falta de vaga não é erro. Cada dia em `days` traz `seat`: `{ busId, busNumber, seatNumber }`, ou `null` sem ônibus ou sem vaga (SUC-145).",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"passengerId\": \"{{passengerId}}\",\n  \"observations\": \"Observação opcional\"\n}"
@@ -1729,7 +1863,7 @@
                 "value": "application/json"
               }
             ],
-            "description": "Cadastra o passageiro novo (`name` e `rg`) e o inscreve. `congregationId` é a congregação do passageiro novo. Os papéis do circuito escolhem qualquer congregação do circuito (404 se não existe; 403 se é de outro circuito); sem ela, vale a congregação do usuário, e sem nenhuma das duas a API responde 422. Os papéis da congregação cadastram na própria e podem omitir o campo; outra congregação responde 403 (SUC-128).",
+            "description": "Cadastra o passageiro novo (`name` e `rg`) e o inscreve. `congregationId` é a congregação do passageiro novo. Os papéis do circuito escolhem qualquer congregação do circuito (404 se não existe; 403 se é de outro circuito); sem ela, vale a congregação do usuário, e sem nenhuma das duas a API responde 422. Os papéis da congregação cadastram na própria e podem omitir o campo; outra congregação responde 403 (SUC-128). Cada dia em `days` traz `seat`: `{ busId, busNumber, seatNumber }`, ou `null` sem ônibus ou sem vaga (SUC-145).",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"Maria Santos\",\n  \"rg\": \"98.765.432-Y\",\n  \"phone\": \"11988888888\",\n  \"congregationId\": \"{{congregationId}}\",\n  \"dayIds\": [\"substituir-por-uuid-do-dia\"],\n  \"observations\": \"Criação inline\"\n}"
@@ -1798,7 +1932,8 @@
                   "value": "{{eventId}}"
                 }
               ]
-            }
+            },
+            "description": "Inscreve e registra o pagamento inicial na mesma operação. Cada dia em `days` traz `seat`: `{ busId, busNumber, seatNumber }`, ou `null` sem ônibus ou sem vaga (SUC-145)."
           },
           "response": []
         },
@@ -1858,7 +1993,7 @@
                 }
               ]
             },
-            "description": "Lista paginada de passageiros inscritos no evento. Para roles de circuito, cada item inclui congregationName. Filtros (todos opcionais e combináveis com AND): paymentStatus, name e eventDayIds para todos os roles; congregationId apenas para roles de circuito. meta.total reflete os filtros aplicados; financialSummary reflete apenas o escopo (evento + congregação selecionada), sem os filtros de busca."
+            "description": "Lista paginada de passageiros inscritos no evento. Para roles de circuito, cada item inclui congregationName. Filtros (todos opcionais e combináveis com AND): paymentStatus, name e eventDayIds para todos os roles; congregationId apenas para roles de circuito. meta.total reflete os filtros aplicados; financialSummary reflete apenas o escopo (evento + congregação selecionada), sem os filtros de busca. Cada dia em `days` traz `seat`: `{ busId, busNumber, seatNumber }`, ou `null` sem ônibus ou sem vaga (SUC-145)."
           },
           "response": []
         },
@@ -1976,7 +2111,8 @@
                   "value": "{{eventPassengerId}}"
                 }
               ]
-            }
+            },
+            "description": "Detalhe da inscrição. Cada dia em `days` traz `seat`: `{ busId, busNumber, seatNumber }`, ou `null` sem ônibus ou sem vaga (SUC-145)."
           },
           "response": []
         },
@@ -2010,7 +2146,49 @@
                   "value": "{{eventPassengerId}}"
                 }
               ]
-            }
+            },
+            "description": "Troca os dias da inscrição. Os dias mantidos conservam poltrona e check-in; a vaga dos removidos vai para quem espera há mais tempo; os incluídos recebem a primeira poltrona livre. `dayIds` repetido responde 400. Cada dia em `days` traz `seat`: `{ busId, busNumber, seatNumber }`, ou `null` sem ônibus ou sem vaga (SUC-145)."
+          },
+          "response": []
+        },
+        {
+          "name": "Move Passenger Seat",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"busId\": \"{{busId}}\",\n  \"seatNumber\": 12\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/event-passengers/:id/days/:eventDayId/seat",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "event-passengers",
+                ":id",
+                "days",
+                ":eventDayId",
+                "seat"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{eventPassengerId}}"
+                },
+                {
+                  "key": "eventDayId",
+                  "value": "{{eventDayId}}"
+                }
+              ]
+            },
+            "description": "Troca a poltrona por uma livre do mesmo dia, no mesmo ônibus ou em outro (SUC-150). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`, com o evento aberto ou com inscrições encerradas. `200` devolve `{ eventPassengerId, eventDayId, busId, busNumber, seatNumber }`; pedir a poltrona atual responde `200` sem efeito. `400` com `field: \"seatNumber\"` acima da capacidade e `field: \"busId\"` para ônibus de outro dia; `404` se a inscrição, o dia dela ou o ônibus não existe; `409` com `code: \"SEAT_TAKEN\"` se a poltrona está ocupada, `\"EVENT_STATUS_INVALID\"` pelo estado do evento e `\"EVENT_DAY_CANCELLED\"` em dia cancelado."
           },
           "response": []
         },
@@ -2034,7 +2212,8 @@
                   "value": "{{eventPassengerId}}"
                 }
               ]
-            }
+            },
+            "description": "Remove a inscrição e passa as poltronas dela para quem está sem, por ordem de inscrição (SUC-145)."
           },
           "response": []
         }
@@ -2229,6 +2408,27 @@
               ]
             },
             "description": "Consulta a equipe da própria congregação (coordenador, assistente ativo e convite pendente). Restrito a CONGREGATION_COORDINATOR."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Congregation Team Members",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/congregations/{{congregationId}}/team/members",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "congregations",
+                "{{congregationId}}",
+                "team",
+                "members"
+              ]
+            },
+            "description": "Lista nome e papel de quem cuida da própria congregação, sem dados de contato. CONGREGATION_COORDINATOR e CONGREGATION_ASSISTANT."
           },
           "response": []
         },
@@ -2754,7 +2954,7 @@
                 "dashboard"
               ]
             },
-            "description": "Retorna o dashboard de uma congregação em um evento. Para roles de congregação, usa a congregação do JWT automaticamente. congregation != null."
+            "description": "Retorna o dashboard de uma congregação em um evento. Para roles de congregação, usa a congregação do JWT automaticamente. congregation != null. event.days[].freeSeats (e passengersByDay[].freeSeats, em evento com mais de um dia) traz os lugares livres do circuito no dia, ou null sem ônibus ou com o dia cancelado. totalOutstanding soma o que falta de quem está pendente ou parcial; stats.totalPending é líquido e desconta créditos."
           },
           "response": []
         },
@@ -2802,6 +3002,32 @@
               ]
             },
             "description": "Retorna o dashboard com visão geral do evento inteiro para roles de circuito (sem congregationId). congregation = null, stats/paymentBreakdown/pendingPassengers refletem todas as congregações."
+          },
+          "response": []
+        },
+        {
+          "name": "Event Overview",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "description": "Ranking de pagamento e pendências do evento (SUC-147). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `200` devolve `congregations[]` (`congregationId`, `name`, `passengers`, `totalExpected`, `totalReceived`, `paidPercentage`, `listStatus`), do maior percentual para o menor, com `null` no fim, e `alerts[]` (`type`, `severity` e os dados de cada tipo). Tipos: `PASSENGERS_WITHOUT_SEAT`, `DAY_CAPACITY` (a partir de 80%; crítico a partir de 95%), `CONGREGATION_WITHOUT_PASSENGERS`, `REGISTRATION_DEADLINE` (a partir de 7 dias), `LOWEST_PAYMENT` e `PENDING_PAYMENTS`. Isentos não entram nos valores. `alerts` só é calculado em evento `OPEN` ou `CLOSED`. `403` para papel da congregação ou outro circuito; `404` se o evento não existe.",
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/overview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "overview"
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            }
           },
           "response": []
         },

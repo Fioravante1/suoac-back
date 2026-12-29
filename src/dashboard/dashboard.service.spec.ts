@@ -169,6 +169,7 @@ describe('DashboardService', () => {
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
+    prismaMock.eventDay.findMany.mockResolvedValue([]);
     pdfServiceMock = {
       generateFinancialSummaryPdf: jest.fn().mockResolvedValue(Buffer.from('%PDF-1.7')),
     } as unknown as jest.Mocked<PdfService>;
@@ -266,6 +267,21 @@ describe('DashboardService', () => {
       expect(result.paymentBreakdown).toEqual({ paid: 3, partial: 2, pending: 4, exempt: 1 });
       expect(result.pendingPassengers).toHaveLength(2);
       expect(result.totalPendingPassengers).toBe(6);
+      expect(result.totalOutstanding).toBe('130.00');
+    });
+
+    it('não deve abater a dívida de um passageiro com o crédito de outro', async () => {
+      setupCongregationMocks();
+      // Ana pagou 80 e passou a dever só 40; Bruno ainda deve 40.
+      (prismaMock.eventPassenger.groupBy as jest.Mock).mockResolvedValue([
+        gb('PAID', 1, 40, 80),
+        gb('PENDING', 1, 40, 0),
+      ]);
+
+      const result = await service.getDashboard(EVENT_ID, buildUser());
+
+      expect(result.stats.totalPending).toBe('0.00');
+      expect(result.totalOutstanding).toBe('40.00');
     });
 
     it('deve retornar dashboard para role de circuito com congregationId no query', async () => {
@@ -313,6 +329,7 @@ describe('DashboardService', () => {
           label: 'Dia 1 - Sábado',
           date: new Date('2026-06-01'),
           totalPassengers: 8,
+          freeSeats: null,
         },
         {
           eventDayId: DAY_ID_2,
@@ -320,6 +337,7 @@ describe('DashboardService', () => {
           label: 'Dia 2 - Domingo',
           date: new Date('2026-06-02'),
           totalPassengers: 5,
+          freeSeats: null,
         },
       ]);
       expect(prismaMock.eventPassengerDay.groupBy).toHaveBeenCalledWith(
@@ -328,6 +346,65 @@ describe('DashboardService', () => {
           where: { eventPassenger: { eventId: EVENT_ID, congregationId: CONGREGATION_ID } },
         }),
       );
+    });
+
+    describe('lugares livres no circuito', () => {
+      function mockBusDays(days: { id: string; capacities: number[]; occupied: number }[]): void {
+        prismaMock.eventDay.findMany.mockResolvedValue(
+          days.map(({ id, capacities, occupied }) => ({
+            id,
+            buses: capacities.map((capacity) => ({ capacity })),
+            _count: { eventPassengerDays: occupied },
+          })) as never,
+        );
+      }
+
+      it('deve informar em event.days mesmo no evento de um dia, sem mudar passengersByDay', async () => {
+        setupCongregationMocks();
+        mockBusDays([{ id: DAY_ID_1, capacities: [46, 46], occupied: 68 }]);
+
+        const result = await service.getDashboard(EVENT_ID, buildUser());
+
+        expect(result.event.days[0]?.freeSeats).toBe(24);
+        expect(result.passengersByDay).toEqual([]);
+      });
+
+      it('deve repetir o valor em passengersByDay e responder null no dia que a consulta não traz', async () => {
+        const event = buildEvent({ eventDays: [buildEventDay(), buildEventDay({ id: DAY_ID_2, dayNumber: 2 })] });
+        setupCongregationMocks({ event });
+        (prismaMock.eventPassengerDay.groupBy as unknown as jest.Mock).mockResolvedValue([]);
+        mockBusDays([{ id: DAY_ID_1, capacities: [46], occupied: 46 }]);
+
+        const result = await service.getDashboard(EVENT_ID, buildUser());
+
+        // Lotado é 0; sem ônibus é null.
+        expect(result.event.days.map(({ freeSeats }) => freeSeats)).toEqual([0, null]);
+        expect(result.passengersByDay.map(({ freeSeats }) => freeSeats)).toEqual([0, null]);
+      });
+
+      it('deve ignorar dia cancelado e dia sem ônibus, e contar só quem tem poltrona', async () => {
+        setupCongregationMocks();
+
+        await service.getDashboard(EVENT_ID, buildUser());
+
+        expect(prismaMock.eventDay.findMany).toHaveBeenCalledWith({
+          where: { eventId: EVENT_ID, status: 'ACTIVE', buses: { some: {} } },
+          select: {
+            id: true,
+            buses: { select: { capacity: true } },
+            _count: { select: { eventPassengerDays: { where: { busId: { not: null } } } } },
+          },
+        });
+      });
+
+      it('nunca deve responder negativo', async () => {
+        setupCongregationMocks();
+        mockBusDays([{ id: DAY_ID_1, capacities: [46], occupied: 47 }]);
+
+        const result = await service.getDashboard(EVENT_ID, buildUser());
+
+        expect(result.event.days[0]?.freeSeats).toBe(0);
+      });
     });
 
     it('deve retornar 0 para dia sem inscritos em evento multi-dia', async () => {

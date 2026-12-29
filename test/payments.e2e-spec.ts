@@ -3,7 +3,7 @@ import { EventStatus, EventType, PaymentStatus, UserRole } from '../src/generate
 import type { PaymentResponse } from '../src/payments/interfaces/payment-response.interface';
 import { createTestUser, loginAs } from './support/auth';
 import { createTestApp, type TestAppContext } from './support/create-test-app';
-import { truncateAllTables } from './support/database';
+import { truncateAllTables, waitForBlockedConnections } from './support/database';
 
 const PASSWORD = 'SenhaForte@123';
 
@@ -136,5 +136,67 @@ describe('Pagamentos (e2e)', () => {
     const afterDelete = await ctx.prisma.eventPassenger.findUniqueOrThrow({ where: { id: eventPassengerId } });
     expect(Number(afterDelete.paidAmount)).toBe(12.35);
     expect(afterDelete.paymentStatus).toBe(PaymentStatus.PARTIAL);
+  });
+
+  /** Dispara as requisições com a inscrição travada e só a libera com todas em andamento. */
+  async function runTogether(eventPassengerId: string, send: (() => request.Test)[]): Promise<number[]> {
+    const { statuses } = await ctx.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM event_passengers WHERE id = ${eventPassengerId}::uuid FOR UPDATE`;
+        const requests = send.map((start) => start().then(({ status }) => status));
+        await waitForBlockedConnections(ctx.prisma, send.length);
+
+        return { statuses: Promise.all(requests) };
+      },
+      { timeout: 10000 },
+    );
+
+    return (await statuses).sort();
+  }
+
+  function pay(eventPassengerId: string, token: string, amount: number): request.Test {
+    return request(ctx.app.getHttpServer())
+      .post(`/event-passengers/${eventPassengerId}/payments`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ amount, paidAt: '2026-01-01T12:00:00Z' });
+  }
+
+  it('deve somar os dois pagamentos registrados ao mesmo tempo na mesma inscrição', async () => {
+    const { eventPassengerId, token } = await seedEventPassenger(40);
+
+    const statuses = await runTogether(eventPassengerId, [
+      () => pay(eventPassengerId, token, 10),
+      () => pay(eventPassengerId, token, 15),
+    ]);
+
+    expect(statuses).toEqual([201, 201]);
+    const enrollment = await ctx.prisma.eventPassenger.findUniqueOrThrow({ where: { id: eventPassengerId } });
+    expect(Number(enrollment.paidAmount)).toBe(25);
+  });
+
+  it('deve recusar o segundo de dois pagamentos simultâneos que juntos passam do total', async () => {
+    const { eventPassengerId, token } = await seedEventPassenger(40);
+
+    const statuses = await runTogether(eventPassengerId, [
+      () => pay(eventPassengerId, token, 40),
+      () => pay(eventPassengerId, token, 40),
+    ]);
+
+    expect(statuses).toEqual([201, 422]);
+    await expect(ctx.prisma.payment.count({ where: { eventPassengerId } })).resolves.toBe(1);
+  });
+
+  it('deve descontar uma vez só o pagamento removido duas vezes ao mesmo tempo', async () => {
+    const { eventPassengerId, token } = await seedEventPassenger(40);
+    const { id } = (await pay(eventPassengerId, token, 10).expect(201)).body as PaymentResponse;
+    await pay(eventPassengerId, token, 15).expect(201);
+    const removePayment = (): request.Test =>
+      request(ctx.app.getHttpServer()).delete(`/payments/${id}`).set('Authorization', `Bearer ${token}`);
+
+    const statuses = await runTogether(eventPassengerId, [removePayment, removePayment]);
+
+    expect(statuses).toEqual([204, 404]);
+    const enrollment = await ctx.prisma.eventPassenger.findUniqueOrThrow({ where: { id: eventPassengerId } });
+    expect(Number(enrollment.paidAmount)).toBe(15);
   });
 });

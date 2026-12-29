@@ -53,6 +53,8 @@
   EventPassenger ||--o{ EventPassengerDay : attends
   EventPassenger ||--o{ Payment : receives
   EventDay ||--o{ EventPassengerDay : scheduled
+  EventDay ||--o{ Bus : has
+  Bus |o--o{ EventPassengerDay : seats
 
   Circuit {
     uuid id PK
@@ -124,6 +126,16 @@
     enum status
   }
 
+  Bus {
+    uuid id PK
+    uuid event_day_id FK
+    int number
+    int capacity
+    string label
+    datetime created_at
+    datetime updated_at
+  }
+
   Passenger {
     uuid id PK
     uuid congregation_id FK
@@ -157,6 +169,8 @@
     uuid event_day_id FK
     boolean checked_in
     datetime checked_in_at
+    uuid bus_id FK
+    int seat_number
   }
 
   Payment {

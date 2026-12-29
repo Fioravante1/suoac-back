@@ -55,8 +55,8 @@ describe('getLoggerConfig', () => {
     expect(pinoHttp).toMatchObject({ autoLogging: { ignore: isHealthcheckRequest } });
   });
 
-  // Integração com o middleware real: o defeito original só aparecia atrás do middie do Fastify, que reescreve req.url.
-  it('não deve registrar o healthcheck numa app Nest sobre Fastify, e deve registrar as outras rotas', async () => {
+  /** Sobe uma app Nest sobre Fastify com o log real, faz as requisições e devolve as linhas gravadas. */
+  async function logRequests(urls: string[]): Promise<string[]> {
     const lines: string[] = [];
     const stream = new Writable({
       write(chunk: Buffer, _encoding, callback): void {
@@ -73,14 +73,32 @@ describe('getLoggerConfig', () => {
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
 
-    await app.inject({ method: 'GET', url: '/health' });
-    await app.inject({ method: 'GET', url: '/health?probe=coolify' });
-    await app.inject({ method: 'GET', url: '/ping' });
+    for (const url of urls) {
+      await app.inject({ method: 'GET', url });
+    }
+
     await app.close();
 
-    const loggedUrls = lines
+    return lines;
+  }
+
+  function readLoggedUrls(lines: string[]): string[] {
+    return lines
       .map((line) => JSON.parse(line) as { req?: { url?: string } })
       .flatMap((entry) => (entry.req?.url ? [entry.req.url] : []));
-    expect(loggedUrls).toEqual(['/ping']);
+  }
+
+  // Integração com o middleware real: o defeito original só aparecia atrás do middie do Fastify, que reescreve req.url.
+  it('não deve registrar o healthcheck numa app Nest sobre Fastify, e deve registrar as outras rotas', async () => {
+    const lines = await logRequests(['/health', '/health?probe=coolify', '/ping']);
+
+    expect(readLoggedUrls(lines)).toEqual(['/ping']);
+  });
+
+  it('deve registrar só o caminho, sem o RG ou o nome buscado na query string', async () => {
+    const lines = await logRequests(['/ping?q=123456789', '/ping?page=1&name=Ana%20Souza']);
+
+    expect(readLoggedUrls(lines)).toEqual(['/ping', '/ping']);
+    expect(lines.join('')).not.toMatch(/123456789|Ana/);
   });
 });

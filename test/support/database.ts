@@ -34,3 +34,29 @@ export async function truncateAllTables(prisma: PrismaClient): Promise<void> {
   const quotedNames = tables.map(({ tablename }) => `"public"."${tablename}"`).join(', ');
   await prisma.$executeRawUnsafe(`TRUNCATE TABLE ${quotedNames} RESTART IDENTITY CASCADE`);
 }
+
+async function countBlockedConnections(prisma: PrismaClient): Promise<number> {
+  const [row] = await prisma.$queryRaw<{ blocked: number }[]>`
+    SELECT count(*)::int AS blocked FROM pg_stat_activity
+    WHERE datname = current_database() AND wait_event_type = 'Lock'
+  `;
+
+  return row?.blocked ?? 0;
+}
+
+/**
+ * Espera até `expected` conexões estarem paradas numa trava do banco. Torna determinístico o teste de
+ * concorrência: quem chama segura a linha, dispara as requisições e só libera com todas em andamento.
+ */
+export async function waitForBlockedConnections(prisma: PrismaClient, expected: number): Promise<void> {
+  const deadline = Date.now() + 5000;
+
+  // Consulta repetida: não há como saber quando as requisições em andamento vão chegar à trava.
+  while ((await countBlockedConnections(prisma)) < expected) {
+    if (Date.now() > deadline) {
+      throw new Error(`Timeout aguardando ${expected} conexões bloqueadas`);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}

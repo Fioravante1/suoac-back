@@ -25,6 +25,8 @@ erDiagram
   EventPassenger ||--o{ EventPassengerDay : attends
   EventPassenger ||--o{ Payment : receives
   EventDay ||--o{ EventPassengerDay : scheduled
+  EventDay ||--o{ Bus : has
+  Bus |o--o{ EventPassengerDay : seats
 
   Circuit {
     uuid id PK
@@ -98,6 +100,16 @@ erDiagram
     enum status
   }
 
+  Bus {
+    uuid id PK
+    uuid event_day_id FK
+    int number
+    int capacity
+    string label
+    datetime created_at
+    datetime updated_at
+  }
+
   Passenger {
     uuid id PK
     uuid congregation_id FK
@@ -131,6 +143,8 @@ erDiagram
     uuid event_day_id FK
     boolean checked_in
     datetime checked_in_at
+    uuid bus_id FK
+    int seat_number
   }
 
   Payment {
@@ -189,9 +203,10 @@ erDiagram
 - **Account** → providers de autenticação (LOCAL, GOOGLE) vinculados ao User.
 - **Event** → criado pelo coordenador do circuito. Contém EventDays.
 - **EventDay** → cada dia do evento (sexta, sábado, domingo).
+- **Bus** → ônibus de um dia do evento, não do evento inteiro. `number` é sequencial e único dentro do dia; `capacity` é 46 por padrão; `label` (empresa ou placa) é opcional.
 - **Passenger** → cadastro base por congregação (nome + RG criptografado).
 - **EventPassenger** → inscrição de um passageiro em um evento.
-- **EventPassengerDay** → quais dias o passageiro vai (pivot entre EventPassenger e EventDay).
+- **EventPassengerDay** → quais dias o passageiro vai (pivot entre EventPassenger e EventDay). `bus_id` e `seat_number` são a poltrona do dia: vêm sempre juntos, ficam vazios quando não há vaga, e o banco não deixa duas pessoas na mesma poltrona nem ônibus de outro dia. Excluir um ônibus exige liberar antes as poltronas dele.
 - **Payment** → registros individuais de pagamento (suporta parciais).
 - **CongregationEventStatus** → se a congregação finalizou sua lista para o evento.
 - **Invitation** → convite de coordenador ou assistente de congregação. Só o SHA-256 do token é guardado; o estado (pendente, usado, revogado, expirado) deriva de `used_at`, `revoked_at` e `expires_at`.

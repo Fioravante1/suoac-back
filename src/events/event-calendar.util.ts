@@ -72,6 +72,11 @@ export function startOfTodayInEventTimezone(now: Date): Date {
   return new Date(`${isoDate}T00:00:00.000Z`);
 }
 
+/** Dias de calendario, em Sao Paulo, entre dois instantes: `0` quando caem no mesmo dia. */
+export function calendarDaysBetween(from: Date, to: Date): number {
+  return (startOfTodayInEventTimezone(to).getTime() - startOfTodayInEventTimezone(from).getTime()) / MS_PER_DAY;
+}
+
 /**
  * Evento que ainda nao terminou: tem algum dia hoje ou depois.
  *

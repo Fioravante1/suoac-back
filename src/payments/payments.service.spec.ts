@@ -111,6 +111,7 @@ describe('PaymentsService', () => {
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
     congregationEventStatusMock = {
       findByEvent: jest.fn(),
       updateStatus: jest.fn(),
@@ -171,7 +172,6 @@ describe('PaymentsService', () => {
       prismaMock.payment.create.mockResolvedValue(createdPayment as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
       prismaMock.auditLog.create.mockResolvedValue({} as never);
-      prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
       const result = await service.create(EP_ID, user, { amount: 25, paidAt: PAST_DATE });
 
@@ -179,6 +179,20 @@ describe('PaymentsService', () => {
       expect(result.amount).toBe('25.00');
       expect(result.eventPassengerId).toBe(EP_ID);
       expect(prismaMock.$transaction).toHaveBeenCalled();
+    });
+
+    it('deve somar ao valor pago lido depois da trava, não ao da primeira leitura', async () => {
+      prismaMock.eventPassenger.findUnique
+        .mockResolvedValueOnce(buildEventPassenger({ totalAmount: 50.0, paidAmount: 0 }) as never)
+        .mockResolvedValueOnce(buildEventPassenger({ totalAmount: 50.0, paidAmount: 25.0 }) as never);
+      prismaMock.payment.create.mockResolvedValue(buildPayment() as never);
+
+      await service.create(EP_ID, buildUser(), { amount: 25, paidAt: PAST_DATE });
+
+      expect(prismaMock.eventPassenger.update).toHaveBeenCalledWith({
+        where: { id: EP_ID },
+        data: { paidAmount: '50.00', paymentStatus: 'PAID' },
+      });
     });
 
     it('deve atualizar paymentStatus para PARTIAL quando pagamento parcial', async () => {
@@ -198,7 +212,6 @@ describe('PaymentsService', () => {
       prismaMock.payment.create.mockResolvedValue(createdPayment as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
       prismaMock.auditLog.create.mockResolvedValue({} as never);
-      prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
       await service.create(EP_ID, user, { amount: 25, paidAt: PAST_DATE });
 
@@ -222,7 +235,6 @@ describe('PaymentsService', () => {
       prismaMock.payment.create.mockResolvedValue(createdPayment as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
       prismaMock.auditLog.create.mockResolvedValue({} as never);
-      prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
       const result = await service.create(EP_ID, user, { amount: 25, paidAt: PAST_DATE });
 
@@ -276,7 +288,6 @@ describe('PaymentsService', () => {
       prismaMock.payment.create.mockResolvedValue(createdPayment as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
       prismaMock.auditLog.create.mockResolvedValue({} as never);
-      prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
       const result = await service.create(EP_ID, user, { amount: 25, paidAt: PAST_DATE });
 
@@ -685,13 +696,16 @@ describe('PaymentsService', () => {
 
       prismaMock.payment.findUnique.mockResolvedValue(payment as never);
       prismaMock.payment.delete.mockResolvedValue(payment as never);
+      prismaMock.eventPassenger.findUnique.mockResolvedValue(payment.eventPassenger as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
       prismaMock.auditLog.create.mockResolvedValue({} as never);
-      prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
       await service.remove(PAYMENT_ID, user);
 
-      expect(prismaMock.$transaction).toHaveBeenCalled();
+      expect(prismaMock.eventPassenger.update).toHaveBeenCalledWith({
+        where: { id: EP_ID },
+        data: { paidAmount: '0.00', paymentStatus: 'PENDING' },
+      });
     });
 
     it('deve recalcular paymentStatus para PENDING quando paidAmount volta a 0', async () => {
@@ -703,13 +717,16 @@ describe('PaymentsService', () => {
 
       prismaMock.payment.findUnique.mockResolvedValue(payment as never);
       prismaMock.payment.delete.mockResolvedValue(payment as never);
+      prismaMock.eventPassenger.findUnique.mockResolvedValue(payment.eventPassenger as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
       prismaMock.auditLog.create.mockResolvedValue({} as never);
-      prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
       await service.remove(PAYMENT_ID, user);
 
-      expect(prismaMock.$transaction).toHaveBeenCalled();
+      expect(prismaMock.eventPassenger.update).toHaveBeenCalledWith({
+        where: { id: EP_ID },
+        data: { paidAmount: '0.00', paymentStatus: 'PENDING' },
+      });
     });
 
     it('deve recalcular paymentStatus para PARTIAL quando paidAmount parcial após remoção', async () => {
@@ -721,13 +738,16 @@ describe('PaymentsService', () => {
 
       prismaMock.payment.findUnique.mockResolvedValue(payment as never);
       prismaMock.payment.delete.mockResolvedValue(payment as never);
+      prismaMock.eventPassenger.findUnique.mockResolvedValue(payment.eventPassenger as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
       prismaMock.auditLog.create.mockResolvedValue({} as never);
-      prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
       await service.remove(PAYMENT_ID, user);
 
-      expect(prismaMock.$transaction).toHaveBeenCalled();
+      expect(prismaMock.eventPassenger.update).toHaveBeenCalledWith({
+        where: { id: EP_ID },
+        data: { paidAmount: '25.00', paymentStatus: 'PARTIAL' },
+      });
     });
 
     it('deve lançar NotFoundException quando pagamento não existe', async () => {

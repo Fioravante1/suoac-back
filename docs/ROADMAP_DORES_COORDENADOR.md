@@ -55,7 +55,9 @@ ajuste pequeno no `PdfService`.
   coordenadas).
 
 **Esboço de escopo (a detalhar):**
-1. Modelar `Bus` (capacidade, dia/evento, ponto de saída) e `BusAllocation` (cota por congregação).
+1. Modelar `Bus` (capacidade, dia do evento) e a poltrona de cada passageiro por dia. Em 23/12/2026 a
+   poltrona individual substituiu a cota por congregação (`BusAllocation`); ver os requisitos, seção
+   2.7, e os cards SUC-144 e SUC-145.
 2. Enriquecer `Congregation` com localidade (decisão de negócio: bairro? ponto de embarque? geo?).
 3. Lógica de sugestão de compartilhamento por proximidade.
 4. Integração com `EventPassenger` para controle de capacidade.

@@ -1,5 +1,11 @@
 import type { PaginationMeta } from '../../common/interfaces/paginated-response.interface';
 
+export interface SeatResponse {
+  busId: string;
+  busNumber: number;
+  seatNumber: number;
+}
+
 export interface EventPassengerDayResponse {
   id: string;
   eventDayId: string;
@@ -8,6 +14,8 @@ export interface EventPassengerDayResponse {
   label: string;
   checkedIn: boolean;
   checkedInAt: Date | null;
+  /** Poltrona no dia, ou `null` quando não há ônibus ou vaga. */
+  seat: SeatResponse | null;
 }
 
 export interface EventPassengerResponse {

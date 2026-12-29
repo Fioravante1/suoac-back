@@ -6,6 +6,7 @@ import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CongregationTeamService } from './congregation-team.service';
 import { PromoteAssistantDto } from './dto/promote-assistant.dto';
 import type {
+  CongregationTeamMembersResponse,
   CongregationTeamResponse,
   PendingAssistantInvitationResponse,
 } from './interfaces/congregation-team-response.interface';
@@ -23,6 +24,16 @@ export class CongregationTeamController {
     @CurrentUser() user: JwtPayload,
   ): Promise<CongregationTeamResponse> {
     return this.congregationTeamService.getTeam(congregationId, user);
+  }
+
+  @Get('members')
+  @Roles('CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT')
+  @ApiOperation({ summary: 'Listar nome e papel de quem cuida da própria congregação, sem dados de contato' })
+  async getMembers(
+    @Param('congregationId', ParseUUIDPipe) congregationId: string,
+    @CurrentUser() user: JwtPayload,
+  ): Promise<CongregationTeamMembersResponse> {
+    return this.congregationTeamService.getMembers(congregationId, user);
   }
 
   @Post('assistant')

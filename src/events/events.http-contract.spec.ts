@@ -10,6 +10,7 @@ import { PdfService } from '../common/pdf/pdf.service';
 import { XlsxService } from '../common/xlsx/xlsx.service';
 import { DashboardController } from '../dashboard/dashboard.controller';
 import { DashboardService } from '../dashboard/dashboard.service';
+import { EventOverviewService } from '../dashboard/event-overview.service';
 import type { PrismaClient } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventsController } from './events.controller';
@@ -62,6 +63,7 @@ describe('EventsController — contrato HTTP de erros de participação (SUC-102
       providers: [
         EventsService,
         DashboardService,
+        { provide: EventOverviewService, useValue: {} },
         { provide: APP_GUARD, useClass: DynamicRoleGuard },
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: AuditLogService, useValue: auditMock },
@@ -148,7 +150,6 @@ describe('EventsController — contrato HTTP de erros de participação (SUC-102
     prismaMock.event.findUnique.mockResolvedValue(existing as never);
     prismaMock.$transaction.mockImplementation(async (cb: unknown) => {
       const tx = mockDeep<PrismaClient>();
-      tx.$executeRaw.mockResolvedValue(1);
       tx.event.findUnique.mockResolvedValue(existing as never);
       tx.congregation.findMany.mockResolvedValue([{ id: CONG_1 }] as never);
       tx.eventPassenger.findMany.mockResolvedValue([{ congregationId: CONG_2 }] as never);
