@@ -1212,7 +1212,7 @@
                 "value": "application/json"
               }
             ],
-            "description": "Cadastra ônibus em um ou mais dias do evento (SUC-144). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `quantity` (1 a 5) é por dia; `label` (empresa ou placa, até 100 caracteres) é opcional. A operação cria todos ou nenhum, e a numeração continua do último ônibus de cada dia. `201` devolve a lista `{ id, eventDayId, number, capacity, label }`, por dia e número. `400` com `field: \"eventDayIds\"` se algum dia não é do evento; `409` com `code: \"EVENT_STATUS_INVALID\"` em evento finalizado ou cancelado e `code: \"EVENT_DAY_CANCELLED\"` em dia cancelado. Quem já estava inscrito e sem poltrona nesses dias recebe uma, agrupado por congregação; quem já tem não é movido (SUC-145).",
+            "description": "Cadastra ônibus em um ou mais dias do evento (SUC-144). Papéis: `CIRCUIT_COORDINATOR` e `CIRCUIT_ASSISTANT`. `quantity` (1 a 50) é por dia; `label` (empresa, até 100 caracteres) é opcional. A operação cria todos ou nenhum, e a numeração continua do último ônibus de cada dia. `201` devolve a lista `{ id, eventDayId, number, capacity, label }`, por dia e número. `400` com `field: \"eventDayIds\"` se algum dia não é do evento; `409` com `code: \"EVENT_STATUS_INVALID\"` em evento finalizado ou cancelado e `code: \"EVENT_DAY_CANCELLED\"` em dia cancelado. Quem já estava inscrito e sem poltrona nesses dias recebe uma, agrupado por congregação; quem já tem não é movido (SUC-145).",
             "url": {
               "raw": "{{baseUrl}}/events/:eventId/buses",
               "host": [
