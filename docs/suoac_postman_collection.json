@@ -2220,6 +2220,82 @@
       ]
     },
     {
+      "name": "PassengerImports",
+      "item": [
+        {
+          "name": "Preview Passenger Import",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Confere a lista sem gravar nada (SUC-162). Cada linha recebe um `status`: `INVALID_NAME`, `INVALID_RG`, `DUPLICATED_IN_FILE`, `ALREADY_ENROLLED`, `EXISTING` (com `passengerId`, o nome do cadastro e `lastEvent`) ou `NEW`. `enrolledCongregation` só vem para os papéis do circuito. `congregationId` é obrigatória para os papéis do circuito e para quem tem mais de uma congregação participante (422 com `field: congregationId`); outra congregação responde 403. Evento fora de OPEN, prazo de inscrição vencido (papéis de congregação), lista finalizada ou congregação fora do evento respondem 422. De 1 a 500 linhas; fora disso, 400.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"congregationId\": \"{{congregationId}}\",\n  \"rows\": [\n    {\n      \"line\": 2,\n      \"name\": \"Maria Santos\",\n      \"rg\": \"98.765.432-X\"\n    },\n    {\n      \"line\": 3,\n      \"name\": \"João Lima\",\n      \"rg\": \"12.345.678-9\"\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/passenger-imports/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "passenger-imports",
+                "preview"
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Confirm Passenger Import",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Inscreve a lista inteira, tudo ou nada (SUC-162). Linha com problema responde 422 `PASSENGER_IMPORT_INVALID_ROWS` com `invalidRows: [{ line, status }]`; quem já está inscrito é ignorado e contado em `alreadyEnrolledCount`. Falta de vaga não é erro: `days` traz `withoutSeatCount` por dia. `dayIds` vazio, de outro evento ou cancelado responde 422. `congregationId` é obrigatória para os papéis do circuito e para quem tem mais de uma congregação participante (422 com `field: congregationId`); outra congregação responde 403. Evento fora de OPEN, prazo de inscrição vencido (papéis de congregação), lista finalizada ou congregação fora do evento respondem 422. Cadastro removido por outro pedido no meio da gravação responde 409 e nada é gravado. De 1 a 500 linhas; fora disso, 400.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"congregationId\": \"{{congregationId}}\",\n  \"dayIds\": [\n    \"substituir-por-uuid-do-dia\"\n  ],\n  \"rows\": [\n    {\n      \"line\": 2,\n      \"name\": \"Maria Santos\",\n      \"rg\": \"98.765.432-X\"\n    },\n    {\n      \"line\": 3,\n      \"name\": \"João Lima\",\n      \"rg\": \"12.345.678-9\"\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/passenger-imports",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "passenger-imports"
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
       "name": "Payments",
       "item": [
         {

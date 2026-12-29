@@ -12,11 +12,13 @@ import {
   checkCongregationPermission,
   isCircuitRole,
 } from '../common/authorization/circuit-ownership.util';
+import { lockEvent } from '../events/event-lock.util';
 import {
   assertCongregationParticipates,
   EVENT_PARTICIPATING_CONGREGATIONS,
   extractParticipatingCongregationIds,
 } from '../events/event-participation.util';
+import type { CongregationEventStatus, Prisma } from '../generated/prisma/client';
 import { CongregationListStatus, EventStatus, UserRole } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
 import type { UpdateCongregationEventStatusDto } from './dto/update-congregation-event-status.dto';
@@ -145,69 +147,105 @@ export class CongregationEventStatusService {
       throw new NotFoundException('Congregação não encontrada ou não pertence a este circuito');
     }
 
-    assertCongregationParticipates(event, congregationId);
-    this.ensureEventOpen(event.status);
+    const { previous, record } = await this.prisma.client.$transaction((tx) =>
+      this.changeStatus(tx, eventId, congregationId, dto.status, user.sub),
+    );
+    const entityId = record?.id ?? previous?.id;
 
-    const currentStatus = await this.prisma.client.congregationEventStatus.findUnique({
-      where: { congregationId_eventId: { congregationId, eventId } },
-    });
-
-    if (dto.status === CongregationListStatus.PENDING && !currentStatus) {
+    if (!entityId) {
       this.logger.debug(
         `Lista da congregação já estava pendente — eventId=${eventId}, congregationId=${congregationId}`,
       );
       return this.toResponse(congregation, eventId, null);
     }
 
-    if (dto.status === CongregationListStatus.PENDING) {
-      await this.prisma.client.congregationEventStatus.delete({
-        where: { id: currentStatus!.id },
-      });
+    this.logger.log(
+      `Lista da congregação ${record ? 'finalizada' : 'reaberta'} — eventId=${eventId}, congregationId=${congregationId}`,
+    );
+    void this.auditLogService
+      .log(previous ? 'UPDATE' : 'CREATE', 'CongregationEventStatus', entityId, user.sub, {
+        oldValues: previous as unknown as Record<string, unknown> | null,
+        newValues: (record ?? { status: CongregationListStatus.PENDING, eventId, congregationId }) as unknown as Record<
+          string,
+          unknown
+        >,
+      })
+      .catch((err: unknown) => this.logger.error({ err, entityId }, 'Falha ao gravar audit log'));
 
-      this.logger.log(`Lista da congregação reaberta — eventId=${eventId}, congregationId=${congregationId}`);
-      void this.auditLogService
-        .log('UPDATE', 'CongregationEventStatus', currentStatus!.id, user.sub, {
-          oldValues: currentStatus as unknown as Record<string, unknown>,
-          newValues: { status: CongregationListStatus.PENDING, eventId, congregationId },
-        })
-        .catch((err: unknown) => this.logger.error({ err, entityId: currentStatus!.id }, 'Falha ao gravar audit log'));
+    return this.toResponse(congregation, eventId, record);
+  }
 
-      return this.toResponse(congregation, eventId, null);
+  /**
+   * Finaliza ou reabre a lista com o evento travado: uma importação em andamento termina antes, e a
+   * que esperava a trava já encontra a lista finalizada. `record` nulo é a lista pendente.
+   */
+  private async changeStatus(
+    tx: Prisma.TransactionClient,
+    eventId: string,
+    congregationId: string,
+    status: CongregationListStatus,
+    userId: string,
+  ): Promise<{ previous: CongregationEventStatus | null; record: CongregationEventStatus | null }> {
+    await lockEvent(tx, eventId);
+
+    const event = await tx.event.findUnique({
+      where: { id: eventId },
+      include: EVENT_PARTICIPATING_CONGREGATIONS,
+    });
+
+    if (!event) {
+      throw new NotFoundException('Evento não encontrado');
     }
 
-    const record = await this.prisma.client.congregationEventStatus.upsert({
+    assertCongregationParticipates(event, congregationId);
+    this.ensureEventOpen(event.status);
+
+    const previous = await tx.congregationEventStatus.findUnique({
+      where: { congregationId_eventId: { congregationId, eventId } },
+    });
+
+    if (status === CongregationListStatus.PENDING && !previous) {
+      return { previous: null, record: null };
+    }
+
+    if (status === CongregationListStatus.PENDING) {
+      await tx.congregationEventStatus.delete({ where: { id: previous!.id } });
+
+      return { previous, record: null };
+    }
+
+    const record = await tx.congregationEventStatus.upsert({
       where: { congregationId_eventId: { congregationId, eventId } },
       update: {
         status: CongregationListStatus.FINALIZED,
-        finalizedById: user.sub,
+        finalizedById: userId,
         finalizedAt: new Date(),
       },
       create: {
         congregationId,
         eventId,
         status: CongregationListStatus.FINALIZED,
-        finalizedById: user.sub,
+        finalizedById: userId,
         finalizedAt: new Date(),
       },
     });
 
-    this.logger.log(`Lista da congregação finalizada — eventId=${eventId}, congregationId=${congregationId}`);
-    void this.auditLogService
-      .log(currentStatus ? 'UPDATE' : 'CREATE', 'CongregationEventStatus', record.id, user.sub, {
-        oldValues: currentStatus as unknown as Record<string, unknown> | null,
-        newValues: record as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: record.id }, 'Falha ao gravar audit log'));
-
-    return this.toResponse(congregation, eventId, record);
+    return { previous, record };
   }
 
-  async ensureNotFinalized(eventId: string, congregationId: string, user: JwtPayload, context: string): Promise<void> {
+  /** Com o evento travado, passe o `tx` em `db`: a finalização usa a mesma trava e não muda até o fim dele. */
+  async ensureNotFinalized(
+    eventId: string,
+    congregationId: string,
+    user: JwtPayload,
+    context: string,
+    db: Prisma.TransactionClient = this.prisma.client,
+  ): Promise<void> {
     if (isCircuitRole(user.role)) {
       return;
     }
 
-    const status = await this.prisma.client.congregationEventStatus.findUnique({
+    const status = await db.congregationEventStatus.findUnique({
       where: { congregationId_eventId: { congregationId, eventId } },
     });
 

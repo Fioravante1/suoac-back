@@ -35,7 +35,7 @@ import { CongregationEventStatusService } from '../congregation-event-status/con
 import type { Prisma } from '../generated/prisma/client';
 import { EventDayStatus, EventStatus, EventType, PaymentStatus } from '../generated/prisma/enums';
 import { assertCongregationParticipates, EVENT_PARTICIPATING_CONGREGATIONS } from '../events/event-participation.util';
-import { lockEventShared } from '../events/event-lock.util';
+import { lockEvent, lockEventShared } from '../events/event-lock.util';
 import { composeEventTitle } from '../events/event-type.util';
 import { PassengersService } from '../passengers/passengers.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -142,27 +142,8 @@ export class EventPassengersService {
       resolved = await this.resolveInlinePassenger(user, congregationId, dto);
     }
 
-    const existingEnrollment = await this.prisma.client.eventPassenger.findUnique({
-      where: { eventId_passengerId: { eventId, passengerId: resolved.passengerId } },
-    });
-
-    if (existingEnrollment) {
-      this.logger.warn(`Passageiro já inscrito no evento — eventId=${eventId}, passengerId=${resolved.passengerId}`);
-      throw new ConflictException('Passageiro já inscrito neste evento');
-    }
-
-    const crossCongregation = await this.prisma.client.eventPassenger.findFirst({
-      where: {
-        eventId,
-        passenger: { rgHash: resolved.rgHash },
-        NOT: { passengerId: resolved.passengerId },
-      },
-    });
-
-    if (crossCongregation) {
-      this.logger.warn(`RG duplicado cross-congregation — eventId=${eventId}, passengerId=${resolved.passengerId}`);
-      throw new ConflictException('Já existe um passageiro com este RG inscrito neste evento');
-    }
+    // Recusa cedo, sem travar o evento; quem garante a unicidade é a mesma conferência dentro da transação.
+    await this.ensureNotEnrolled(this.prisma.client, eventId, resolved.passengerId, resolved.rgHash);
 
     const created = await this.prisma.client.$transaction((tx) => this.enroll(tx, eventId, dto, resolved, user));
 
@@ -177,6 +158,9 @@ export class EventPassengersService {
    * participação da congregação são lidos com o evento travado: uma mudança no meio não pode deixar
    * poltrona em dia cancelado nem inscrito de congregação que saiu do evento. Falta de vaga não
    * é erro, a pessoa fica inscrita sem poltrona.
+   *
+   * A trava é exclusiva porque nenhuma constraint impede o mesmo RG em duas congregações: só uma
+   * inscrição por vez confere e grava no evento, mesmo em dias diferentes.
    */
   private async enroll(
     tx: Prisma.TransactionClient,
@@ -185,8 +169,22 @@ export class EventPassengersService {
     resolved: { passengerId: string; congregationId: string },
     user: JwtPayload,
   ): Promise<EnrollmentWithSeats> {
+    await lockEvent(tx, eventId);
+
     const event = await this.loadLockedOpenEvent(tx, eventId);
     assertCongregationParticipates(event, resolved.congregationId);
+
+    const passenger = await tx.passenger.findUnique({
+      where: { id: resolved.passengerId },
+      select: { rgHash: true },
+    });
+
+    if (!passenger) {
+      this.logger.warn(`Passageiro removido durante a inscrição — id=${resolved.passengerId}`);
+      throw new NotFoundException('Passageiro não encontrado');
+    }
+
+    await this.ensureNotEnrolled(tx, eventId, resolved.passengerId, passenger.rgHash);
 
     const activeDays = event.eventDays.filter((d) => d.status === EventDayStatus.ACTIVE);
     const selectedDayIds = this.resolveSelectedDays(event.type, activeDays, dto.dayIds);
@@ -237,6 +235,32 @@ export class EventPassengersService {
     }
 
     return enrollment;
+  }
+
+  /** Recusa com `409` a pessoa já inscrita e o RG já inscrito no evento por outro cadastro. */
+  private async ensureNotEnrolled(
+    db: Prisma.TransactionClient,
+    eventId: string,
+    passengerId: string,
+    rgHash: string,
+  ): Promise<void> {
+    const existingEnrollment = await db.eventPassenger.findUnique({
+      where: { eventId_passengerId: { eventId, passengerId } },
+    });
+
+    if (existingEnrollment) {
+      this.logger.warn(`Passageiro já inscrito no evento — eventId=${eventId}, passengerId=${passengerId}`);
+      throw new ConflictException('Passageiro já inscrito neste evento');
+    }
+
+    const crossCongregation = await db.eventPassenger.findFirst({
+      where: { eventId, passenger: { rgHash }, NOT: { passengerId } },
+    });
+
+    if (crossCongregation) {
+      this.logger.warn(`RG duplicado cross-congregation — eventId=${eventId}, passengerId=${passengerId}`);
+      throw new ConflictException('Já existe um passageiro com este RG inscrito neste evento');
+    }
   }
 
   async findByEvent(
