@@ -10,8 +10,9 @@ export async function lockEvent(tx: Prisma.TransactionClient, eventId: string): 
 }
 
 /**
- * Trava compartilhada do evento (`FOR SHARE`), para quem mexe em poltronas: status, preço e dias do
- * evento não mudam até o fim da transação, mas inscrições em dias diferentes continuam em paralelo.
+ * Trava compartilhada do evento (`FOR SHARE`), para quem mexe em poltronas sem inscrever ninguém:
+ * status, preço e dias do evento não mudam até o fim da transação, mas edições em dias diferentes
+ * continuam em paralelo. Inscrição nova usa `lockEvent`, porque confere o RG no evento inteiro.
  *
  * A ordem das travas é sempre evento, inscrição e dias; na ordem inversa, acrescentar um dia ao
  * evento e inscrever ao mesmo tempo entrariam em deadlock.

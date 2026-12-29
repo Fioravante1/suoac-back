@@ -644,6 +644,76 @@ describe('EventPassengersService', () => {
       await expect(service.create(EVENT_ID, user, { passengerId: PASSENGER_ID })).rejects.toThrow(ConflictException);
     });
 
+    describe('conferência repetida com o evento travado', () => {
+      beforeEach(() => {
+        prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+        prismaMock.passenger.findUnique.mockResolvedValue(buildPassenger());
+        prismaMock.eventPassenger.findUnique.mockResolvedValue(null);
+        prismaMock.eventPassenger.findFirst.mockResolvedValue(null);
+        mockEnrollment(buildEventPassenger());
+      });
+
+      it('deve recusar o RG que outra congregação inscreveu enquanto esperava a trava', async () => {
+        prismaMock.eventPassenger.findFirst
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(buildEventPassenger({ passengerId: 'other-passenger' }) as never);
+
+        await expect(service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID })).rejects.toThrow(
+          'Já existe um passageiro com este RG inscrito neste evento',
+        );
+        expect(seatAllocationMock.lockDays).not.toHaveBeenCalled();
+        expect(prismaMock.eventPassenger.create).not.toHaveBeenCalled();
+      });
+
+      it('deve recusar a pessoa inscrita enquanto esperava a trava', async () => {
+        prismaMock.eventPassenger.findUnique
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(buildEventPassenger() as never);
+
+        await expect(service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID })).rejects.toThrow(
+          'Passageiro já inscrito neste evento',
+        );
+        expect(prismaMock.eventPassenger.create).not.toHaveBeenCalled();
+      });
+
+      it('deve conferir o RG atual do cadastro, e não o lido antes da trava', async () => {
+        prismaMock.passenger.findUnique
+          .mockResolvedValueOnce(buildPassenger())
+          .mockResolvedValueOnce({ rgHash: 'hash-corrigido' } as never);
+
+        await service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID });
+
+        expect(prismaMock.eventPassenger.findFirst).toHaveBeenLastCalledWith({
+          where: {
+            eventId: EVENT_ID,
+            passenger: { rgHash: 'hash-corrigido' },
+            NOT: { passengerId: PASSENGER_ID },
+          },
+        });
+      });
+
+      it('deve lançar NotFoundException quando o cadastro some enquanto esperava a trava', async () => {
+        prismaMock.passenger.findUnique.mockResolvedValueOnce(buildPassenger()).mockResolvedValueOnce(null);
+
+        await expect(service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID })).rejects.toThrow(
+          NotFoundException,
+        );
+      });
+
+      it('deve travar o evento com exclusividade antes de reler a inscrição, e os dias depois', async () => {
+        await service.create(EVENT_ID, buildUser(), { passengerId: PASSENGER_ID });
+
+        const [lockCall] = prismaMock.$queryRaw.mock.calls;
+        const [lockEventOrder] = prismaMock.$queryRaw.mock.invocationCallOrder;
+        const lastReadOrder = prismaMock.eventPassenger.findFirst.mock.invocationCallOrder.at(-1);
+        const [lockDaysOrder] = seatAllocationMock.lockDays.mock.invocationCallOrder;
+
+        expect((lockCall?.[0] as TemplateStringsArray).join('')).toContain('FOR UPDATE');
+        expect(lockEventOrder).toBeLessThan(lastReadOrder!);
+        expect(lastReadOrder).toBeLessThan(lockDaysOrder!);
+      });
+    });
+
     it('deve lançar NotFoundException quando passengerId não existe', async () => {
       const user = buildUser();
       const event = buildEvent();
