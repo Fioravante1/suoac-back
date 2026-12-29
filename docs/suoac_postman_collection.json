@@ -2022,6 +2022,50 @@
           "response": []
         },
         {
+          "name": "List Passenger Suggestions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/passenger-suggestions?q=jose&limit=5",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "passenger-suggestions"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "jose",
+                  "description": "Obrigatório. Parte do nome (mínimo de 2 caracteres, sem diferenciar maiúsculas nem acentos) ou RG completo, com ou sem pontuação."
+                },
+                {
+                  "key": "limit",
+                  "value": "5",
+                  "description": "Opcional. Inteiro de 1 a 20; padrão 5."
+                },
+                {
+                  "key": "congregationId",
+                  "value": "{{congregationId}}",
+                  "description": "Opcional. Papéis do circuito: qualquer congregação do circuito (404 se não for dele). Papéis da congregação: só as próprias (403 se for outra).",
+                  "disabled": true
+                }
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            },
+            "description": "Sugere cadastros anteriores para o Novo passageiro (SUC-161). Responde uma lista de `{ passengerId, name, rg, phone, congregationId, congregationName, lastEvent, alreadyEnrolled }`. `congregationName` só vem para os papéis do circuito. `lastEvent` é `{ id, title, startDate }` (`startDate` em AAAA-MM-DD), ignora o evento atual e os cancelados e é `null` para quem nunca viajou. `alreadyEnrolled` é `true` se já há inscrição no evento com o mesmo RG, mesmo por outra congregação. Ordem: não inscritos primeiro; depois quem começa pelo texto digitado; depois o nome. Papéis do circuito buscam no circuito inteiro; os da congregação, só nas próprias. Erros: 400 para `q`, `limit` ou `congregationId` inválido; 403 para evento de outro circuito; 404 para evento inexistente ou não visível à congregação (rascunho ou evento de que ela não participa)."
+          },
+          "response": []
+        },
+        {
           "name": "Export EventPassengers PDF",
           "request": {
             "method": "GET",
