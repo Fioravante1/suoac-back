@@ -17,13 +17,12 @@ import {
 import { EncryptionService } from '../common/encryption/encryption.service';
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
 import { formatPhone } from '../common/phone/phone.util';
+import { isRgFormat, normalizeRg } from '../common/validators/rg.util';
 import { PrismaService } from '../prisma/prisma.service';
 import type { CreatePassengerDto } from './dto/create-passenger.dto';
 import type { PassengerFilterQueryDto } from './dto/passenger-filter-query.dto';
 import type { UpdatePassengerDto } from './dto/update-passenger.dto';
 import type { PassengerResponse } from './interfaces/passenger-response.interface';
-
-const RG_PATTERN = /^[\d.\-xX]{5,14}$/;
 
 @Injectable()
 export class PassengersService {
@@ -38,7 +37,7 @@ export class PassengersService {
   async create(congregationId: string, dto: CreatePassengerDto, user: JwtPayload): Promise<PassengerResponse> {
     await this.ensureCongregationAccess(congregationId, user);
 
-    const normalizedRg = this.normalizeRg(dto.rg);
+    const normalizedRg = normalizeRg(dto.rg);
     const rgHash = this.encryption.hash(normalizedRg);
 
     const existing = await this.prisma.client.passenger.findUnique({
@@ -126,8 +125,8 @@ export class PassengersService {
       ? { congregation: { id: effectiveCongregationId, circuitId } }
       : { congregation: { circuitId } };
 
-    if (query.q && RG_PATTERN.test(query.q)) {
-      const normalizedRg = this.normalizeRg(query.q);
+    if (query.q && isRgFormat(query.q)) {
+      const normalizedRg = normalizeRg(query.q);
       const rgHash = this.encryption.hash(normalizedRg);
 
       const where = { ...baseWhere, rgHash };
@@ -183,10 +182,10 @@ export class PassengersService {
 
     this.logger.debug(`Buscando passageiros — congregationId=${congregationId}, page=${page}, limit=${limit}`);
 
-    const isRgQuery = RG_PATTERN.test(q);
+    const isRgQuery = isRgFormat(q);
 
     if (isRgQuery) {
-      const normalizedRg = this.normalizeRg(q);
+      const normalizedRg = normalizeRg(q);
       const rgHash = this.encryption.hash(normalizedRg);
 
       const passenger = await this.prisma.client.passenger.findUnique({
@@ -262,7 +261,7 @@ export class PassengersService {
     checkCircuitOwnership(user, existing.congregation.circuitId);
     checkCongregationPermission(user, existing.congregationId, 'passageiros');
 
-    const normalizedRg = dto.rg !== undefined ? this.normalizeRg(dto.rg) : undefined;
+    const normalizedRg = dto.rg !== undefined ? normalizeRg(dto.rg) : undefined;
     const rgHash = normalizedRg !== undefined ? this.encryption.hash(normalizedRg) : undefined;
     const rgEncrypted = normalizedRg !== undefined ? this.encryption.encrypt(normalizedRg) : undefined;
 
@@ -357,10 +356,6 @@ export class PassengersService {
     }
 
     return user.congregationId ?? allowedIds[0];
-  }
-
-  private normalizeRg(rg: string): string {
-    return rg.replace(/[.-]/g, '').toUpperCase();
   }
 
   private toResponse(
