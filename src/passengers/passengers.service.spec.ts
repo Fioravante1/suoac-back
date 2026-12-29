@@ -1,4 +1,10 @@
-import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Logger,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -270,6 +276,20 @@ describe('PassengersService', () => {
       expect(prismaMock.passenger.findUnique).toHaveBeenCalledWith({
         where: { congregationId_rgHash: { congregationId: CONGREGATION_ID, rgHash: RG_HASH } },
       });
+    });
+
+    it.each(['12.345.678-X', 'Ana Souza'])('não deve gravar o termo buscado no log (%s)', async (term) => {
+      const debugSpy = jest.spyOn(Logger.prototype, 'debug').mockImplementation();
+      prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
+      prismaMock.passenger.findUnique.mockResolvedValue(null);
+      prismaMock.passenger.findMany.mockResolvedValue([]);
+      prismaMock.passenger.count.mockResolvedValue(0);
+
+      await service.search(CONGREGATION_ID, term, 1, 20, buildUser());
+
+      expect(debugSpy).toHaveBeenCalled();
+      expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(term);
+      debugSpy.mockRestore();
     });
 
     it('deve retornar lista vazia quando RG não é encontrado', async () => {

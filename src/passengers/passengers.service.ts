@@ -152,7 +152,7 @@ export class PassengersService {
     const where = query.q ? { ...baseWhere, name: { contains: query.q, mode: 'insensitive' as const } } : baseWhere;
 
     this.logger.debug(
-      `Listando passageiros do circuito — circuitId=${circuitId}, congregationId=${effectiveCongregationId ?? 'all'}, q=${query.q ?? 'none'}, page=${page}, limit=${limit}`,
+      `Listando passageiros do circuito — circuitId=${circuitId}, congregationId=${effectiveCongregationId ?? 'all'}, hasSearch=${Boolean(query.q)}, page=${page}, limit=${limit}`,
     );
 
     const [data, total] = await Promise.all([
@@ -181,7 +181,7 @@ export class PassengersService {
   ): Promise<PaginatedResponse<PassengerResponse>> {
     await this.ensureCongregationAccess(congregationId, user);
 
-    this.logger.debug(`Buscando passageiros — congregationId=${congregationId}, q="${q}"`);
+    this.logger.debug(`Buscando passageiros — congregationId=${congregationId}, page=${page}, limit=${limit}`);
 
     const isRgQuery = RG_PATTERN.test(q);
 
