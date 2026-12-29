@@ -185,6 +185,33 @@ describe('AllExceptionsFilter', () => {
       );
     });
 
+    it('deve repassar só linha e situação das linhas recusadas da importação de passageiros', () => {
+      const code = 'PASSENGER_IMPORT_INVALID_ROWS';
+      const invalidRows = [{ line: 3, status: 'INVALID_RG', name: 'Ana Lima', rg: '123456789' }, 'texto', { line: 4 }];
+      const { reply } = catchException(
+        filter,
+        new HttpException({ statusCode: 422, message: 'x', error: 'Unprocessable Entity', code, invalidRows }, 422),
+      );
+
+      expect(reply.send).toHaveBeenCalledWith({
+        statusCode: 422,
+        message: 'x',
+        error: 'Unprocessable Entity',
+        code,
+        invalidRows: [{ line: 3, status: 'INVALID_RG' }],
+      });
+    });
+
+    it.each([[undefined], ['OUTRO_CODIGO']])('não deve repassar invalidRows com o código %s', (code) => {
+      const invalidRows = [{ line: 3, status: 'INVALID_RG' }];
+      const { reply } = catchException(
+        filter,
+        new HttpException({ statusCode: 422, message: 'x', code, invalidRows }, 422),
+      );
+
+      expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ invalidRows }));
+    });
+
     it('nao deve repassar tentativas restantes, bloqueio ou espera com tipo inesperado', () => {
       const exception = new ConflictException({
         statusCode: 409,
