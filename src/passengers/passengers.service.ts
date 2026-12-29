@@ -10,6 +10,7 @@ import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import {
   checkCircuitOwnership,
+  checkCongregationPermission,
   getUserCongregationIds,
   isCircuitRole,
 } from '../common/authorization/circuit-ownership.util';
@@ -35,7 +36,7 @@ export class PassengersService {
   ) {}
 
   async create(congregationId: string, dto: CreatePassengerDto, user: JwtPayload): Promise<PassengerResponse> {
-    await this.ensureCongregationExists(congregationId, user);
+    await this.ensureCongregationAccess(congregationId, user);
 
     const normalizedRg = this.normalizeRg(dto.rg);
     const rgHash = this.encryption.hash(normalizedRg);
@@ -80,7 +81,7 @@ export class PassengersService {
     limit: number,
     user: JwtPayload,
   ): Promise<PaginatedResponse<PassengerResponse>> {
-    await this.ensureCongregationExists(congregationId, user);
+    await this.ensureCongregationAccess(congregationId, user);
 
     this.logger.debug(`Listando passageiros — congregationId=${congregationId}, page=${page}, limit=${limit}`);
 
@@ -151,7 +152,7 @@ export class PassengersService {
     const where = query.q ? { ...baseWhere, name: { contains: query.q, mode: 'insensitive' as const } } : baseWhere;
 
     this.logger.debug(
-      `Listando passageiros do circuito — circuitId=${circuitId}, congregationId=${effectiveCongregationId ?? 'all'}, q=${query.q ?? 'none'}, page=${page}, limit=${limit}`,
+      `Listando passageiros do circuito — circuitId=${circuitId}, congregationId=${effectiveCongregationId ?? 'all'}, hasSearch=${Boolean(query.q)}, page=${page}, limit=${limit}`,
     );
 
     const [data, total] = await Promise.all([
@@ -178,9 +179,9 @@ export class PassengersService {
     limit: number,
     user: JwtPayload,
   ): Promise<PaginatedResponse<PassengerResponse>> {
-    await this.ensureCongregationExists(congregationId, user);
+    await this.ensureCongregationAccess(congregationId, user);
 
-    this.logger.debug(`Buscando passageiros — congregationId=${congregationId}, q="${q}"`);
+    this.logger.debug(`Buscando passageiros — congregationId=${congregationId}, page=${page}, limit=${limit}`);
 
     const isRgQuery = RG_PATTERN.test(q);
 
@@ -242,6 +243,7 @@ export class PassengersService {
     }
 
     checkCircuitOwnership(user, passenger.congregation.circuitId);
+    checkCongregationPermission(user, passenger.congregationId, 'passageiros');
 
     return this.toResponse(passenger);
   }
@@ -258,6 +260,7 @@ export class PassengersService {
     }
 
     checkCircuitOwnership(user, existing.congregation.circuitId);
+    checkCongregationPermission(user, existing.congregationId, 'passageiros');
 
     const normalizedRg = dto.rg !== undefined ? this.normalizeRg(dto.rg) : undefined;
     const rgHash = normalizedRg !== undefined ? this.encryption.hash(normalizedRg) : undefined;
@@ -312,6 +315,7 @@ export class PassengersService {
     }
 
     checkCircuitOwnership(user, existing.congregation.circuitId);
+    checkCongregationPermission(user, existing.congregationId, 'passageiros');
 
     const eventCount = await this.prisma.client.eventPassenger.count({
       where: { passengerId: id },
@@ -396,7 +400,7 @@ export class PassengersService {
     }
   }
 
-  private async ensureCongregationExists(congregationId: string, user: JwtPayload): Promise<void> {
+  private async ensureCongregationAccess(congregationId: string, user: JwtPayload): Promise<void> {
     const congregation = await this.prisma.client.congregation.findFirst({
       where: { id: congregationId, isActive: true },
       select: { id: true, circuitId: true },
@@ -408,5 +412,6 @@ export class PassengersService {
     }
 
     checkCircuitOwnership(user, congregation.circuitId);
+    checkCongregationPermission(user, congregation.id, 'passageiros');
   }
 }

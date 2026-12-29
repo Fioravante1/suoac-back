@@ -80,7 +80,8 @@ export function getLoggerConfig(): Params {
         req: (req: { id?: string; method?: string; url?: string }) => ({
           id: req.id,
           method: req.method,
-          url: req.url,
+          // Sem a query string: as buscas de passageiros levam nome e RG nela.
+          url: req.url?.split('?')[0],
         }),
         res: (res: { statusCode?: number }) => ({
           statusCode: res.statusCode,

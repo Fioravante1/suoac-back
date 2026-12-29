@@ -608,6 +608,7 @@ export class EventPassengersService {
     }
 
     checkCircuitOwnership(user, ep.event.circuitId);
+    checkCongregationPermission(user, ep.congregationId, 'passageiros');
 
     return this.toResponse(ep);
   }

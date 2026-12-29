@@ -36,6 +36,9 @@ Os seguintes caminhos são automaticamente censurados como `[REDACTED]` nos logs
 - `rg`, `cpf` (top-level)
 - `*.rg`, `*.cpf` (nested)
 
+A URL da requisição é gravada **sem a query string**: as buscas de passageiros levam nome e RG nela, e a
+redaction não alcança texto dentro da URL.
+
 ### Request ID (Correlation)
 
 Cada request recebe um ID único (`X-Request-ID` do header ou `crypto.randomUUID()`) disponível em todos os logs daquele request.
