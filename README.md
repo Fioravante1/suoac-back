@@ -215,6 +215,9 @@ o `prisma.config.ts` e o entrypoint. O `prisma` e o `dotenv` ficam em `dependenc
 do container. Seeds, testes, scripts e ferramentas de desenvolvimento ficam fora: **o seed roda da máquina de quem
 opera** (`npm run db:seed:*`), nunca do container.
 
+`npm run test:image` constrói a imagem e confere, com um banco vazio e descartável, o usuário sem root, as
+migrations e as rotas `/health` e `/ready`. O CI roda o mesmo comando em todo PR.
+
 ### Workflow de branches
 
 ```
