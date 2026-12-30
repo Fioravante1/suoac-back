@@ -278,6 +278,14 @@ A documentação é gerada automaticamente a partir dos DTOs e controllers via C
 
 > **Nota:** O Swagger é desabilitado automaticamente quando `NODE_ENV=production`.
 
+O mesmo contrato fica versionado em `docs/openapi.json`, e o frontend gera dele os tipos das respostas. Depois de
+mudar rota, DTO ou resposta:
+
+```bash
+npm run openapi:export   # grava docs/openapi.json, sem banco, sem servidor e sem .env
+npm run openapi:check    # confere se o arquivo está em dia (roda no CI)
+```
+
 ## 🔒 Segurança
 
 O backend implementa múltiplas camadas de segurança para produção:
