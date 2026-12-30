@@ -247,6 +247,14 @@ A relação completa de variáveis, com comentários explicando cada uma, está 
 
 O healthcheck de cada app é configurado no Coolify: `GET /health` em `127.0.0.1:8080`. O host precisa ser `127.0.0.1`, não `localhost`: o `wget` da imagem Alpine resolve `localhost` para `::1`, e a API escuta só em IPv4 (`0.0.0.0`).
 
+| Rota pública | Responde | Uso |
+|--------------|----------|-----|
+| `GET /health` | `200` enquanto o processo está no ar, sem tocar no banco | Healthcheck do container |
+| `GET /ready` | `200` com o banco acessível; `503` sem ele ou se ele não responder em 2 s, sem detalhe do erro | Monitoramento externo e conferência depois do deploy |
+
+**Não aponte o healthcheck do container para `/ready`.** Uma queda do banco marcaria a API como doente e a
+reiniciaria à toa, sem trazer o banco de volta.
+
 ## 📖 Documentação da API (Swagger)
 
 Em ambiente de desenvolvimento, a documentação interativa da API está disponível em:
