@@ -41,6 +41,7 @@ wait_for() {
   timeout 60 bash -c 'until "$@" >/dev/null 2>&1; do sleep 1; done' _ "$@" || fail "$description não ficou pronto em 60 s"
 }
 
+./scripts/pull-postgres.sh
 docker build --tag "$IMAGE" .
 docker network create "$NAME" >/dev/null
 

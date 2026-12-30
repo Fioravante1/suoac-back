@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Executa a suite E2E contra um PostgreSQL 16 isolado do banco de desenvolvimento.
 #
-# Localmente, sobe e derruba o conteiner de `docker-compose.test.yml` automaticamente.
-# No CI, quando `CI_E2E_EXTERNAL_DB=1` esta definido (service container do GitHub Actions),
-# pula o ciclo do Docker Compose e usa diretamente o Postgres ja disponibilizado.
+# Localmente e no CI, sobe e derruba o conteiner de `docker-compose.test.yml` automaticamente.
+# Com `CI_E2E_EXTERNAL_DB=1`, pula o ciclo do Docker Compose e usa o Postgres que ja estiver em
+# `DATABASE_URL`.
 #
 # Uso:
 #   npm run test:e2e
@@ -45,6 +45,7 @@ if [[ "${CI_E2E_EXTERNAL_DB:-0}" != "1" ]]; then
     exit 1
   fi
 
+  ./scripts/pull-postgres.sh
   trap cleanup EXIT
   docker compose -p suoac-test -f docker-compose.test.yml up -d --wait
 fi
