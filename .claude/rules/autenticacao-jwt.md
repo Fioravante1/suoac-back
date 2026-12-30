@@ -16,7 +16,7 @@ paths:
 ### Fluxo
 1. `POST /auth/login` — conta a tentativa (`429 LOGIN_THROTTLED` durante a espera), valida email/senha, zera a contagem e retorna `{ accessToken, refreshToken, user }`
 2. Requests autenticados enviam `Authorization: Bearer <accessToken>`
-3. `POST /auth/refresh` — acha a `Session` pelo `sid`, valida o hash e rotaciona os tokens só dessa sessão; token reutilizado derruba só ela
+3. `POST /auth/refresh` — acha a `Session` pelo `sid`, valida o hash e rotaciona os tokens só dessa sessão. Refresh já trocado recebe `401`, e a sessão **continua aberta**, de propósito: duas abas que renovam juntas apresentam o mesmo token, e a que perde não pode derrubar a que venceu
 4. `POST /auth/logout` — apaga só a `Session` do `sid` do access token (requer autenticacao)
 5. Redefinir a senha por e-mail apaga todas as `Session` do usuário e incrementa `sessionVersion`. Trocar a senha (`POST /auth/change-password`) faz o mesmo por padrão; com `revokeOtherSessions: false` a versão não muda, só a sessão atual é reemitida e as outras seguem válidas. A troca limita erros de senha atual a 5 em 15 min por usuário (`429 PASSWORD_CHANGE_LOCKED`). Login limpa as vencidas e mantém no máximo 10 por usuário (as menos usadas caem)
 
@@ -41,6 +41,38 @@ paths:
 - `@Public()` — marca rota como publica (skip JWT guard)
 - `@Roles(...roles)` — define roles permitidas para o endpoint
 - `@CurrentUser()` — extrai `JwtPayload` do request (ex: `@CurrentUser('sub')` retorna userId)
+
+### Mudança na conta encerra o acesso
+
+O access token carrega papel, circuito e congregações, e o `RolesGuard` e os services decidem por ele. O
+`JwtAuthGuard` confere `isActive` e `sessionVersion` no banco a cada requisição e responde `401`, sem `code`,
+como no token vencido.
+
+**Fazer**
+- **Toda mudança em `isActive`, `role`, `circuitId`, `congregationId` ou senha incrementa `sessionVersion` e
+  apaga as sessões da conta, na mesma transação.** Vale também para a retirada de um vínculo em
+  `user_congregations`. Modelos: `UsersService.update` e `CongregationTeamService.removeAssistant`.
+- **Comparar com o valor gravado:** repetir no corpo o papel ou a congregação atual não é mudança e não
+  derruba ninguém.
+- **Testar que o token emitido antes da mudança recebe `401`**, que o refresh dele é recusado e que a sessão
+  de outra conta segue valendo.
+
+**Não fazer**
+- **Não confiar que o papel e o vínculo do token ainda valem** depois de uma mudança na conta.
+- **Não desativar usuário alterando só `isActive`.**
+
+```ts
+// Errado: a sessão continua gravada e o token emitido antes segue na versão atual
+await tx.user.update({ where: { id }, data: { isActive: false } });
+
+// Correto: versão e sessões mudam junto com a conta
+await tx.user.update({ where: { id }, data: { isActive: false, sessionVersion: { increment: 1 } } });
+await tx.session.deleteMany({ where: { userId: id } });
+```
+
+Não encerram as outras sessões: a troca voluntária de senha com `revokeOtherSessions: false`, em que a pessoa
+escolhe manter os outros aparelhos; o novo hash da mesma senha no login; e o aceite de convite que só
+**acrescenta** uma congregação, porque o token antigo fica com menos acesso, nunca com mais.
 
 ### Limite de tentativas
 
