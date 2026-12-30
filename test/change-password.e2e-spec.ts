@@ -11,6 +11,7 @@ import { AuthController } from '../src/auth/auth.controller';
 import { AuthService } from '../src/auth/auth.service';
 import { CircuitSignupService } from '../src/auth/circuit-signup.service';
 import type { JwtPayload } from '../src/auth/interfaces/jwt-payload.interface';
+import { LoginThrottleService } from '../src/auth/login-throttle.service';
 import { PasswordResetService } from '../src/auth/password-reset.service';
 import { EmailSender } from '../src/common/email/email-sender';
 import { AllExceptionsFilter } from '../src/common/filters/all-exceptions.filter';
@@ -91,6 +92,7 @@ describe('Troca voluntária de senha (e2e)', () => {
         { provide: PrismaService, useValue: { client: prisma } },
         { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
         { provide: EmailSender, useValue: { send: jest.fn().mockResolvedValue(undefined) } },
+        { provide: LoginThrottleService, useValue: {} },
         { provide: PasswordResetService, useValue: {} },
         { provide: CircuitSignupService, useValue: {} },
       ],

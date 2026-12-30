@@ -26,6 +26,7 @@ import type {
 } from './interfaces/auth-response.interface';
 import type { JwtPayload } from './interfaces/jwt-payload.interface';
 import type { SessionUser } from './interfaces/session-user.interface';
+import { LoginThrottleService } from './login-throttle.service';
 import { buildPasswordChangedEmail } from './password-changed-email.template';
 import { PASSWORD_CHANGE } from './password-change.constants';
 
@@ -63,6 +64,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly auditLogService: AuditLogService,
     private readonly emailSender: EmailSender,
+    private readonly loginThrottle: LoginThrottleService,
   ) {
     const jwtSecret = this.configService.get<string>('JWT_SECRET');
     const jwtRefreshSecret = this.configService.get<string>('JWT_REFRESH_SECRET');
@@ -93,6 +95,10 @@ export class AuthService {
   }
 
   async login(dto: LoginDto): Promise<AuthResponse> {
+    // Antes de buscar a conta e de conferir a senha: durante a espera nem a senha certa entra, e a
+    // recusa não tem como revelar que ela estava certa nem que a conta existe.
+    await this.loginThrottle.registerAttempt(dto.email);
+
     const user = await this.usersService.findByEmailForAuth(dto.email);
 
     if (!user || !user.isActive || !user.passwordHash) {
@@ -109,6 +115,8 @@ export class AuthService {
       this.logger.warn(`Senha incorreta — userId=${user.id}`);
       throw new UnauthorizedException('Credenciais invalidas');
     }
+
+    await this.loginThrottle.clear(dto.email);
 
     const session = await this.issueSession(user, { extended: dto.rememberMe ?? false });
 

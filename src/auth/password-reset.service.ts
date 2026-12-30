@@ -18,6 +18,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import type { PasswordResetVerificationDto } from './dto/password-reset-verification.dto';
 import type { RequestPasswordResetDto } from './dto/request-password-reset.dto';
 import type { ResetPasswordDto } from './dto/reset-password.dto';
+import { LoginThrottleService } from './login-throttle.service';
 import { buildPasswordResetEmail } from './password-reset-email.template';
 import { PASSWORD_RESET } from './password-reset.constants';
 
@@ -40,6 +41,7 @@ export class PasswordResetService {
     private readonly hashingService: HashingService,
     private readonly emailSender: EmailSender,
     private readonly auditLogService: AuditLogService,
+    private readonly loginThrottle: LoginThrottleService,
     config: ConfigService,
   ) {
     const frontendUrl = config.get<string>('FRONTEND_URL');
@@ -150,7 +152,7 @@ export class PasswordResetService {
     // então não há o que vazar aqui.
     const user = await this.prisma.client.user.findUnique({
       where: { id: userId },
-      select: { isActive: true },
+      select: { isActive: true, email: true },
     });
 
     if (!user?.isActive) {
@@ -173,6 +175,8 @@ export class PasswordResetService {
       this.prisma.client.session.deleteMany({ where: { userId } }),
       // Redefinir pelo e-mail é a saída do bloqueio da troca voluntária (SUC-125).
       this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId } }),
+      // E também a da espera do login: quem prova a posse do e-mail entra logo em seguida (SUC-177).
+      this.loginThrottle.clear(user.email),
       this.prisma.client.passwordResetRequest.update({
         where: { id: request.id },
         data: { usedAt: new Date() },

@@ -59,7 +59,8 @@
                 "auth",
                 "login"
               ]
-            }
+            },
+            "description": "Entra com e-mail e senha.\n\n200: tokens e usuario.\n401: 'Credenciais invalidas', igual para senha errada, e-mail sem conta e conta desativada.\n429 com code LOGIN_THROTTLED: erros seguidos para o mesmo e-mail, venham de onde vierem. Traz retryAfterSeconds e o cabecalho Retry-After. A espera comeca no quinto erro (15 s) e cresce ate 2 minutos; durante ela nem a senha certa e aceita. Zera com login certo, redefinicao de senha pelo e-mail ou 15 minutos sem erros.\n429 sem code: limite de requisicoes por IP."
           },
           "response": []
         },
