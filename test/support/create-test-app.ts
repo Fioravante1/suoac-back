@@ -8,6 +8,7 @@ import { HashingService } from '../../src/common/hashing/hashing.service';
 import { validationExceptionFactory } from '../../src/common/validation/validation-exception.factory';
 import type { PrismaClient } from '../../src/generated/prisma/client';
 import { PrismaService } from '../../src/prisma/prisma.service';
+import { watchContract } from './watch-contract';
 
 export class InMemoryEmailSender extends EmailSender {
   readonly messages: EmailMessage[] = [];
@@ -85,6 +86,8 @@ export async function createTestApp(): Promise<TestAppContext> {
     }),
   );
 
+  const expectContractRespected = watchContract(app);
+
   await app.init();
   await app.getHttpAdapter().getInstance().ready();
 
@@ -98,6 +101,7 @@ export async function createTestApp(): Promise<TestAppContext> {
     emails,
     close: async () => {
       await app.close();
+      expectContractRespected();
     },
   };
 }

@@ -20,6 +20,7 @@ import { HashingService } from '../src/common/hashing/hashing.service';
 import type { PrismaClient } from '../src/generated/prisma/client';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { UsersService } from '../src/users/users.service';
+import { watchContract } from './support/watch-contract';
 
 const USER_ID = '1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d';
 const PASSWORD_HASH = '$argon2id$v=19$m=65536,t=3,p=1$fakesalt$fakehash';
@@ -43,6 +44,7 @@ const BODY = { currentPassword: 'SenhaAtual@123', newPassword: 'NovaSenha@12345'
  */
 describe('Troca voluntária de senha (e2e)', () => {
   let app: NestFastifyApplication;
+  let expectContractRespected: () => void;
   let prisma: DeepMockProxy<PrismaClient>;
   let attempts: { createdAt: Date }[];
   let verify: jest.Mock;
@@ -116,12 +118,14 @@ describe('Troca voluntária de senha (e2e)', () => {
       }),
     );
     app.useGlobalFilters(new AllExceptionsFilter());
+    expectContractRespected = watchContract(app);
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
   });
 
   afterEach(async () => {
     await app.close();
+    expectContractRespected();
   });
 
   it('responde 401 INVALID_CURRENT_PASSWORD com as tentativas restantes no corpo', async () => {
