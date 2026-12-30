@@ -113,4 +113,32 @@ describe('AuthController — contrato HTTP de erros', () => {
       retryAfterSeconds: 900,
     });
   });
+
+  it('deve preservar code e retryAfterSeconds e enviar Retry-After no 429 de /auth/login', async () => {
+    authServiceMock.login.mockRejectedValueOnce(
+      new HttpException(
+        {
+          message: 'Muitas tentativas de login. Aguarde antes de tentar novamente.',
+          error: 'Too Many Requests',
+          code: 'LOGIN_THROTTLED',
+          retryAfterSeconds: 15,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      ),
+    );
+
+    const response = await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ email: 'coordenador@suoac.test', password: 'SenhaForte@123' })
+      .expect(429)
+      .expect('Retry-After', '15');
+
+    expect(response.body).toEqual({
+      statusCode: 429,
+      message: 'Muitas tentativas de login. Aguarde antes de tentar novamente.',
+      error: 'Too Many Requests',
+      code: 'LOGIN_THROTTLED',
+      retryAfterSeconds: 15,
+    });
+  });
 });

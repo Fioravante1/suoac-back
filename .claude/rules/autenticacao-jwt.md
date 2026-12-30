@@ -14,7 +14,7 @@ paths:
 - **Sessão por dispositivo**: cada login cria uma linha em `Session` (hash SHA-256 do refresh em `Session.refreshTokenHash`, `extended`, `expiresAt`). O `sid` dela viaja no access e no refresh token. A coluna `users.refresh_token_hash`, do formato anterior, saiu no SUC-81
 
 ### Fluxo
-1. `POST /auth/login` — valida email/senha, retorna `{ accessToken, refreshToken, user }`
+1. `POST /auth/login` — conta a tentativa (`429 LOGIN_THROTTLED` durante a espera), valida email/senha, zera a contagem e retorna `{ accessToken, refreshToken, user }`
 2. Requests autenticados enviam `Authorization: Bearer <accessToken>`
 3. `POST /auth/refresh` — acha a `Session` pelo `sid`, valida o hash e rotaciona os tokens só dessa sessão; token reutilizado derruba só ela
 4. `POST /auth/logout` — apaga só a `Session` do `sid` do access token (requer autenticacao)
@@ -42,6 +42,51 @@ paths:
 - `@Roles(...roles)` — define roles permitidas para o endpoint
 - `@CurrentUser()` — extrai `JwtPayload` do request (ex: `@CurrentUser('sub')` retorna userId)
 
+### Limite de tentativas
+
+Vale para **toda rota que confere senha, código ou token**.
+
+**Fazer**
+- **Limitar por conta e por IP.** O limite por IP segura um endereço que insiste; o limite por conta segura
+  erros contra a mesma pessoa vindos de vários endereços. Um não substitui o outro.
+- **Contar pelo que a pessoa digitou** (o e-mail normalizado), antes de buscar a conta. E-mail sem cadastro e
+  conta desativada contam igual e recebem o mesmo status, corpo e cabeçalhos, no mesmo ponto da sequência e
+  com o mesmo trabalho (inclusive um Argon2 de mentira). Senão a resposta diz quem tem conta.
+- **No login, usar espera crescente com teto curto** (`LoginThrottleService`), que zera com login certo,
+  redefinição por e-mail ou um tempo sem erros. Os números ficam em `login-throttle.constants.ts`.
+- **Usar a mesma contagem em toda rota pública que confere a senha da conta**, como o aceite de convite por
+  quem já tem conta. Contagem separada daria novas tentativas contra a mesma senha.
+- **Reservar a tentativa numa escrita atômica no banco antes de conferir a senha**, e apagar a contagem no
+  acerto. Memória do processo se perde no reinício e não vale entre instâncias.
+- **Responder `429` com `code` estável e `retryAfterSeconds`**; o `AllExceptionsFilter` põe o `Retry-After`.
+- **Guardar o identificador só como HMAC**, com chave derivada para esse fim, e apagar o que venceu num job.
+
+**Não fazer**
+- **Não contar só com o limite por IP.**
+- **Não criar bloqueio fixo ou longo no login:** quem sabe o e-mail de alguém travaria a conta dessa pessoa.
+  Pelo mesmo motivo, tentativa feita durante a espera não a prolonga.
+- **Não conferir a senha durante a espera.** Aceitar a certa anularia a contenção, e recusá-la depois de
+  conferir abriria uma diferença de tempo.
+- **Não segurar transação ou trava do banco enquanto o Argon2 roda no login:** a rota é pública, e as
+  tentativas simultâneas ocupariam o pool de conexões.
+
+```ts
+// Errado — só conta quem tem conta, e conta depois de conferir
+const user = await this.usersService.findByEmailForAuth(dto.email);
+if (user && !(await this.hashingService.verify(user.passwordHash, dto.password))) {
+  await this.countFailure(user.id);
+}
+
+// Correto — a tentativa é reservada pelo e-mail digitado; só o acerto a apaga
+await this.loginThrottle.registerAttempt(dto.email);
+const user = await this.usersService.findByEmailForAuth(dto.email);
+// ...confere a senha (ou o hash de mentira) e recusa com o mesmo 401
+await this.loginThrottle.clear(dto.email);
+```
+
+A troca voluntária de senha usa outra regra (5 erros em 15 min, `PasswordChangeAttempt`) porque exige sessão:
+ali um estranho não consegue travar a conta de ninguém.
+
 ### Env Vars
 - `JWT_SECRET` — chave para assinar access tokens (fail-fast se ausente)
 - `JWT_REFRESH_SECRET` — chave para assinar refresh tokens (fail-fast se ausente)
@@ -52,7 +97,7 @@ paths:
 ### Regras
 - **Nunca use Passport** — o projeto usa guards nativos do NestJS com Fastify
 - **Novas rotas sao protegidas por default** — so adicione `@Public()` quando necessario
-- **Mensagens de erro genericas** — nunca revele se email existe ou nao (sempre "Credenciais invalidas")
+- **Mensagens de erro genericas** — nunca revele se o e-mail existe, nem pela mensagem, nem pelo status, nem pelo tempo (ver "Limite de tentativas")
 - **Redaction** — `accessToken`, `refreshToken`, `refreshTokenHash` sao censurados nos logs do Pino
 
 ---

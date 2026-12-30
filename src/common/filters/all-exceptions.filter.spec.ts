@@ -11,12 +11,14 @@ import { AllExceptionsFilter } from './all-exceptions.filter';
 
 // ── Helpers ──────────────────────────────────────────────────────
 interface MockReply {
+  header: jest.Mock;
   status: jest.Mock;
   send: jest.Mock;
 }
 
 function buildHostMock(): { host: { switchToHttp: () => { getResponse: () => MockReply } }; reply: MockReply } {
   const reply: MockReply = {
+    header: jest.fn().mockReturnThis(),
     status: jest.fn().mockReturnThis(),
     send: jest.fn().mockReturnThis(),
   };
@@ -183,6 +185,7 @@ describe('AllExceptionsFilter', () => {
           remainingAttempts: 0,
         }),
       );
+      expect(reply.header).toHaveBeenCalledWith('Retry-After', '600');
     });
 
     it('deve repassar só linha e situação das linhas recusadas da importação de passageiros', () => {
@@ -227,6 +230,7 @@ describe('AllExceptionsFilter', () => {
       expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ remainingAttempts: expect.anything() }));
       expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ lockedUntil: expect.anything() }));
       expect(reply.send).toHaveBeenCalledWith(expect.not.objectContaining({ retryAfterSeconds: expect.anything() }));
+      expect(reply.header).not.toHaveBeenCalled();
     });
 
     it('nao deve deixar campos nao previstos vazarem para a resposta', () => {

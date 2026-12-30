@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
 import { CircuitSignupService } from './circuit-signup.service';
 import { AllowWhilePasswordChange } from './decorators/allow-while-password-change.decorator';
@@ -32,6 +32,12 @@ export class AuthController {
   @Public()
   @Post('login')
   @HttpCode(HttpStatus.OK)
+  @ApiUnauthorizedResponse({ description: 'Credenciais inválidas; mesma resposta exista ou não a conta.' })
+  @ApiTooManyRequestsResponse({
+    description:
+      'Erros seguidos para o e-mail: `code` LOGIN_THROTTLED, com `retryAfterSeconds` e o cabeçalho `Retry-After`. ' +
+      'Igual para e-mail com e sem conta. O limite por IP também responde 429, sem `code`.',
+  })
   async login(@Body() dto: LoginDto): Promise<AuthResponse> {
     return this.authService.login(dto);
   }

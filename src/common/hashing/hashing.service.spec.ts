@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { HashingService } from './hashing.service';
 
 const TEST_PEPPER = 'test-pepper-32-bytes-for-tests!';
+const SAMPLE_HASH = '$argon2id$v=19$m=65536,t=3,p=1$UUeNV1VU3Ys5g15MkztWiw$EA9uTWeToONrxVCW6rzSJt6DW2YOFy2C52jXe8A/k5M';
 
 function buildConfigService(pepper: string | undefined): Partial<ConfigService> {
   return {
@@ -69,6 +70,21 @@ describe('HashingService', () => {
 
       expect(result).toBe(false);
     });
+  });
+
+  describe('needsRehash', () => {
+    it('deve aceitar o hash gerado com os parametros atuais', async () => {
+      expect(service.needsRehash(await service.hash('MinhaSenh@123'))).toBe(false);
+    });
+
+    it.each(['m=19456,t=3,p=1', 'm=65536,t=2,p=1', 'm=65536,t=3,p=4'])(
+      'deve pedir hash novo quando os parametros sao %s',
+      (params) => {
+        const [, algorithm, version, , salt, digest] = SAMPLE_HASH.split('$');
+
+        expect(service.needsRehash(['', algorithm, version, params, salt, digest].join('$'))).toBe(true);
+      },
+    );
   });
 
   describe('constructor', () => {

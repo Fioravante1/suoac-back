@@ -42,7 +42,10 @@ interface ErrorResponseBody {
   remainingAttempts?: number;
   /** Fim do bloqueio da troca de senha, em ISO 8601 (SUC-125); acompanha o `429 PASSWORD_CHANGE_LOCKED`. */
   lockedUntil?: string;
-  /** Segundos até o fim do bloqueio (SUC-125); acompanha o `429 PASSWORD_CHANGE_LOCKED`. */
+  /**
+   * Segundos até poder tentar de novo; acompanha o `429 PASSWORD_CHANGE_LOCKED` (SUC-125) e o
+   * `429 LOGIN_THROTTLED` (SUC-177). Sai também no cabeçalho `Retry-After`.
+   */
   retryAfterSeconds?: number;
   /** Linhas recusadas da lista de passageiros (SUC-162); acompanha o `422 PASSENGER_IMPORT_INVALID_ROWS`. */
   invalidRows?: { line: number; status: string }[];
@@ -90,6 +93,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     if (statusCode >= 500) {
       this.logger.error(exception instanceof Error ? exception.stack : exception, 'Erro interno do servidor');
+    }
+
+    if (body.retryAfterSeconds !== undefined) {
+      void reply.header('Retry-After', String(body.retryAfterSeconds));
     }
 
     void reply.status(statusCode).send(body);
