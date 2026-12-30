@@ -8,6 +8,8 @@ import { CongregationEventStatusModule } from '../congregation-event-status/cong
 import { PassengersModule } from '../passengers/passengers.module';
 import { EventPassengersController } from './event-passengers.controller';
 import { EventPassengersService } from './event-passengers.service';
+import { PassengerSuggestionsController } from './passenger-suggestions.controller';
+import { PassengerSuggestionsService } from './passenger-suggestions.service';
 
 @Module({
   imports: [
@@ -19,8 +21,8 @@ import { EventPassengersService } from './event-passengers.service';
     AuditLogModule,
     BusesModule,
   ],
-  controllers: [EventPassengersController],
-  providers: [EventPassengersService],
+  controllers: [EventPassengersController, PassengerSuggestionsController],
+  providers: [EventPassengersService, PassengerSuggestionsService],
   exports: [EventPassengersService],
 })
 export class EventPassengersModule {}

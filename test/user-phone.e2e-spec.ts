@@ -87,28 +87,19 @@ describe('Celular do coordenador e perfil próprio (e2e)', () => {
     expect(byCircuit.get(circuitCoordId)).toBe('11911112222');
     expect(byCircuit.get(congCoordId)).toBe('11933334444');
 
-    // Coordenador de congregação vê apenas o próprio celular e recebe null para terceiros
-    const congList = await request(ctx.app.getHttpServer())
+    // A lista de usuários é só do circuito
+    await request(ctx.app.getHttpServer())
       .get(`/circuits/${circuitId}/users`)
       .set('Authorization', `Bearer ${congCoordToken}`)
-      .expect(200);
+      .expect(403);
 
-    const byCong = new Map((congList.body as PaginatedResponse<UserResponse>).data.map((u) => [u.id, u.phone]));
-    expect(byCong.get(congCoordId)).toBe('11933334444');
-    expect(byCong.get(circuitCoordId)).toBeNull();
-
-    // GET /users/:id segue a mesma regra (terceiro -> null; próprio id -> phone)
-    const otherUserAsCong = await request(ctx.app.getHttpServer())
-      .get(`/users/${circuitCoordId}`)
-      .set('Authorization', `Bearer ${congCoordToken}`)
-      .expect(200);
-    expect((otherUserAsCong.body as UserResponse).phone).toBeNull();
-
-    const selfAsCong = await request(ctx.app.getHttpServer())
-      .get(`/users/${congCoordId}`)
-      .set('Authorization', `Bearer ${congCoordToken}`)
-      .expect(200);
-    expect((selfAsCong.body as UserResponse).phone).toBe('11933334444');
+    // GET /users/:id também: cada um consulta a própria conta em /users/me
+    for (const id of [circuitCoordId, congCoordId]) {
+      await request(ctx.app.getHttpServer())
+        .get(`/users/${id}`)
+        .set('Authorization', `Bearer ${congCoordToken}`)
+        .expect(403);
+    }
 
     const otherUserAsCircuit = await request(ctx.app.getHttpServer())
       .get(`/users/${congCoordId}`)

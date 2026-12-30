@@ -5,6 +5,7 @@ import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import request from 'supertest';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import { MustChangePasswordGuard } from '../auth/guards/must-change-password.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { HashingService } from '../common/hashing/hashing.service';
 import { createHttpContractApp } from '../common/http-testing/create-http-contract-app';
@@ -62,7 +63,7 @@ function buildStoredUser(overrides: Partial<User> = {}): User {
   };
 }
 
-describe('UsersController — contrato HTTP de /users/me (SUC-124)', () => {
+describe('UsersController — contrato HTTP', () => {
   let app: NestFastifyApplication;
   let prismaMock: DeepMockProxy<PrismaClient>;
 
@@ -75,6 +76,7 @@ describe('UsersController — contrato HTTP de /users/me (SUC-124)', () => {
         UsersService,
         { provide: APP_GUARD, useClass: DynamicAuthGuard },
         { provide: APP_GUARD, useClass: MustChangePasswordGuard },
+        { provide: APP_GUARD, useClass: RolesGuard },
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: HashingService, useValue: { hash: jest.fn() } },
         { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
@@ -204,5 +206,42 @@ describe('UsersController — contrato HTTP de /users/me (SUC-124)', () => {
       statusCode: 404,
       message: 'Usuario nao encontrado',
     });
+  });
+
+  describe('rotas de administração de usuários', () => {
+    const TARGET_ID = '33333333-3333-4333-8333-333333333333';
+    const CONGREGATION_ID = '44444444-4444-4444-8444-444444444444';
+
+    const validUser = {
+      name: 'João Silva',
+      email: 'joao@exemplo.com',
+      password: 'SenhaForte@123',
+      role: 'CONGREGATION_ASSISTANT',
+      congregationId: CONGREGATION_ID,
+    };
+
+    it.each(['CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'])(
+      'deve responder 403 ao papel %s nas cinco rotas',
+      async (role) => {
+        activeCaller = buildCaller({ role, congregationId: CONGREGATION_ID });
+        const server = app.getHttpServer();
+
+        const responses = [
+          await request(server).post(`/circuits/${CIRCUIT_ID}/users`).send(validUser),
+          await request(server).get(`/circuits/${CIRCUIT_ID}/users`),
+          await request(server).get(`/users/${TARGET_ID}`),
+          await request(server).patch(`/users/${TARGET_ID}`).send({ name: 'Outro Nome' }),
+          await request(server).delete(`/users/${TARGET_ID}`),
+        ];
+
+        responses.forEach((response) => {
+          expect(response.status).toBe(403);
+          expect(response.body).toMatchObject({
+            statusCode: 403,
+            message: 'Acesso negado — permissao insuficiente',
+          });
+        });
+      },
+    );
   });
 });

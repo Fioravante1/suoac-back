@@ -650,6 +650,20 @@ model PasswordChangeAttempt {
   @@map("password_change_attempts")
 }
 
+/// Erros seguidos de senha no login, por e-mail digitado (SUC-177). Sustenta a
+/// espera crescente por conta. Não há relação com `User` de propósito: e-mail sem
+/// cadastro conta igual, para a resposta de limite não revelar quem tem conta.
+/// Login certo e redefinição por e-mail apagam a linha; um job apaga as vencidas.
+model LoginThrottle {
+  /// HMAC-SHA256 do e-mail normalizado: o e-mail em claro nunca é guardado aqui.
+  keyHash        String   @id @map("key_hash") @db.VarChar(64)
+  failedAttempts Int      @map("failed_attempts")
+  lastFailedAt   DateTime @map("last_failed_at")
+
+  @@index([lastFailedAt])
+  @@map("login_throttles")
+}
+
 /// Rascunhos de autocadastro de circuito (SUC-37).
 ///
 /// Esta tabela é o fluxo inteiro antes da confirmação: enquanto o coordenador

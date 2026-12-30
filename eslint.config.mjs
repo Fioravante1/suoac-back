@@ -105,7 +105,7 @@ export default tseslint.config(
   // Jest matchers like expect.objectContaining() return `any` by design
   // (no-unsafe-assignment). Both are safe false positives in test files.
   {
-    files: ['src/**/*.spec.ts', 'test/**/*.ts'],
+    files: ['src/**/*.spec.ts', 'prisma/**/*.spec.ts', 'test/**/*.ts'],
     rules: {
       '@typescript-eslint/unbound-method': 'off',
       '@typescript-eslint/no-unsafe-assignment': 'off',

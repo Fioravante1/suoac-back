@@ -7,6 +7,7 @@ import { EmailSender } from '../common/email/email-sender';
 import { HashingService } from '../common/hashing/hashing.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { LoginThrottleService } from './login-throttle.service';
 import { PasswordResetService } from './password-reset.service';
 
 // ── Types ────────────────────────────────────────────────────────
@@ -70,6 +71,7 @@ describe('PasswordResetService', () => {
   let service: PasswordResetService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
   let hashingMock: jest.Mocked<Pick<HashingService, 'hash'>>;
+  let loginThrottleMock: { clear: jest.Mock };
   let emailSenderMock: jest.Mocked<Pick<EmailSender, 'send'>>;
   let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
 
@@ -77,6 +79,7 @@ describe('PasswordResetService', () => {
     prismaMock = mockDeep<PrismaClientType>();
     prismaMock.$transaction.mockImplementation((operations: unknown) => Promise.all(operations as Promise<unknown>[]));
     hashingMock = { hash: jest.fn().mockResolvedValue('novo-hash') };
+    loginThrottleMock = { clear: jest.fn().mockResolvedValue({ count: 1 }) };
     emailSenderMock = { send: jest.fn().mockResolvedValue(undefined) };
     auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
 
@@ -90,6 +93,7 @@ describe('PasswordResetService', () => {
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: HashingService, useValue: hashingMock },
         { provide: EmailSender, useValue: emailSenderMock },
+        { provide: LoginThrottleService, useValue: loginThrottleMock },
         { provide: AuditLogService, useValue: auditLogMock },
         { provide: ConfigService, useValue: configMock },
       ],
@@ -316,7 +320,15 @@ describe('PasswordResetService', () => {
     const dto = { token: TOKEN, newPassword: 'NovaSenha@123' };
 
     beforeEach(() => {
-      prismaMock.user.findUnique.mockResolvedValue({ isActive: true } as never);
+      prismaMock.user.findUnique.mockResolvedValue({ isActive: true, email: EMAIL } as never);
+    });
+
+    it('deve zerar a contagem de erros do login para a pessoa entrar em seguida', async () => {
+      prismaMock.passwordResetRequest.findUnique.mockResolvedValue(buildRequestRow());
+
+      await service.resetPassword(dto);
+
+      expect(loginThrottleMock.clear).toHaveBeenCalledWith(EMAIL);
     });
 
     it('deve gravar o hash novo, encerrar todas as sessoes e incrementar a versao de sessao', async () => {

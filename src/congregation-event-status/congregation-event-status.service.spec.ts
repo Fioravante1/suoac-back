@@ -97,6 +97,7 @@ describe('CongregationEventStatusService', () => {
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
     const module = await Test.createTestingModule({
       providers: [
@@ -264,8 +265,64 @@ describe('CongregationEventStatusService', () => {
     });
   });
 
+  describe('updateStatus com o evento travado', () => {
+    beforeEach(() => {
+      prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
+      prismaMock.congregation.findFirst.mockResolvedValue(buildCongregation());
+      prismaMock.congregationEventStatus.findUnique.mockResolvedValue(buildStatus({ status: 'FINALIZED' }) as never);
+      prismaMock.congregationEventStatus.upsert.mockResolvedValue(buildStatus({ status: 'FINALIZED' }) as never);
+    });
+
+    it.each(['PENDING', 'FINALIZED'] as const)('deve travar o evento antes de ler e gravar %s', async (status) => {
+      await service.updateStatus(EVENT_ID, CONGREGATION_ID, buildUser(), { status });
+
+      const [lockCall] = prismaMock.$queryRaw.mock.calls;
+      const [lockOrder] = prismaMock.$queryRaw.mock.invocationCallOrder;
+      const [readOrder] = prismaMock.congregationEventStatus.findUnique.mock.invocationCallOrder;
+
+      expect((lockCall?.[0] as TemplateStringsArray).join('')).toContain('FOR UPDATE');
+      expect(lockOrder).toBeLessThan(readOrder!);
+    });
+
+    it('deve recusar quando o evento fechou enquanto esperava a trava', async () => {
+      prismaMock.event.findUnique
+        .mockResolvedValueOnce(buildEvent() as never)
+        .mockResolvedValueOnce(buildEvent({ status: 'CLOSED' }) as never);
+
+      await expect(
+        service.updateStatus(EVENT_ID, CONGREGATION_ID, buildUser(), { status: 'FINALIZED' }),
+      ).rejects.toThrow(UnprocessableEntityException);
+      expect(prismaMock.congregationEventStatus.upsert).not.toHaveBeenCalled();
+    });
+
+    it('não deve gravar nada ao reabrir a lista que já está pendente', async () => {
+      prismaMock.congregationEventStatus.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.updateStatus(EVENT_ID, CONGREGATION_ID, buildUser(), { status: 'PENDING' }),
+      ).resolves.toMatchObject({ id: null, status: 'PENDING' });
+      expect(prismaMock.congregationEventStatus.delete).not.toHaveBeenCalled();
+    });
+  });
+
   // ── ensureNotFinalized ────────────────────────────────────────────
   describe('ensureNotFinalized', () => {
+    it('deve consultar pela transação recebida', async () => {
+      const tx = mockDeep<PrismaClientType>();
+      tx.congregationEventStatus.findUnique.mockResolvedValue(buildStatus({ status: 'FINALIZED' }) as never);
+
+      await expect(
+        service.ensureNotFinalized(
+          EVENT_ID,
+          CONGREGATION_ID,
+          buildUser({ role: 'CONGREGATION_COORDINATOR' }),
+          'inscrições',
+          tx,
+        ),
+      ).rejects.toThrow(UnprocessableEntityException);
+      expect(prismaMock.congregationEventStatus.findUnique).not.toHaveBeenCalled();
+    });
+
     it('deve permitir operação quando não há registro (PENDING implícito)', async () => {
       const user = buildUser({ role: 'CONGREGATION_COORDINATOR' });
       prismaMock.congregationEventStatus.findUnique.mockResolvedValue(null);

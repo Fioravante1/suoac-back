@@ -1,8 +1,8 @@
 import type { PrismaClient } from '../../src/generated/prisma/client';
-import { type SeedContext, defaultPassword, hashPassword } from './common';
+import { type SeedContext, hashPassword } from './common';
 import { seedStagingPassengers } from './staging-passengers';
 
-export async function seedStaging(prisma: PrismaClient, context: SeedContext): Promise<void> {
+export async function seedStaging(prisma: PrismaClient, context: SeedContext, password: string): Promise<void> {
   const { circuit, congregations } = context;
 
   const firstCongregation = congregations[0];
@@ -12,12 +12,12 @@ export async function seedStaging(prisma: PrismaClient, context: SeedContext): P
     return;
   }
 
-  // Todos os usuários seedados entram com senha padrão (code + @Suoac) e troca obrigatória no
-  // primeiro acesso. A senha padrão é previsível, mas só vale até o primeiro login.
-  // Por segurança, NÃO logamos a senha em staging (apenas em dev).
+  // Todas as contas entram com a senha de `STAGING_SEED_PASSWORD` e troca obrigatória no primeiro acesso. Rodar de
+  // novo redefine as contas do seed e encerra as sessões delas: é assim que uma senha publicada deixa de valer.
+  // A senha nunca vai para o log.
 
   // --- Coordenador de Circuito ---
-  const coordCircuitHash = await hashPassword(defaultPassword(firstCongregation.code));
+  const coordCircuitHash = await hashPassword(password);
   const coordCircuit = await prisma.user.upsert({
     where: { email: 'coordenador@suoac.dev' },
     update: {
@@ -27,6 +27,7 @@ export async function seedStaging(prisma: PrismaClient, context: SeedContext): P
       circuitId: circuit.id,
       congregationId: firstCongregation.id,
       mustChangePassword: true,
+      sessionVersion: { increment: 1 },
     },
     create: {
       name: 'Coordenador de Circuito',
@@ -38,6 +39,7 @@ export async function seedStaging(prisma: PrismaClient, context: SeedContext): P
       mustChangePassword: true,
     },
   });
+  await prisma.session.deleteMany({ where: { userId: coordCircuit.id } });
   console.log(`  User upserted: ${coordCircuit.name} (${coordCircuit.email})`);
 
   // --- Coordenador de Congregação para CADA congregação ---
@@ -46,7 +48,7 @@ export async function seedStaging(prisma: PrismaClient, context: SeedContext): P
   for (const cong of congregations) {
     const email = `coord.${cong.code}@suoac.dev`;
     const name = `Coordenador - ${cong.name}`;
-    const passwordHash = await hashPassword(defaultPassword(cong.code));
+    const passwordHash = await hashPassword(password);
 
     const user = await prisma.user.upsert({
       where: { email },
@@ -57,6 +59,7 @@ export async function seedStaging(prisma: PrismaClient, context: SeedContext): P
         circuitId: circuit.id,
         congregationId: cong.id,
         mustChangePassword: true,
+        sessionVersion: { increment: 1 },
       },
       create: {
         name,
@@ -68,6 +71,7 @@ export async function seedStaging(prisma: PrismaClient, context: SeedContext): P
         mustChangePassword: true,
       },
     });
+    await prisma.session.deleteMany({ where: { userId: user.id } });
     console.log(`  User upserted: ${user.name} (${user.email})`);
     congCoordCount++;
   }

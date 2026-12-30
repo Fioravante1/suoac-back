@@ -34,6 +34,8 @@ export class HashingService {
     return argon2.needsRehash(hash, {
       memoryCost: ARGON2_CONFIG.MEMORY_COST,
       timeCost: ARGON2_CONFIG.TIME_COST,
+      // Sem ele a lib compara com o padrão dela (4) e todo hash do projeto pareceria antigo.
+      parallelism: ARGON2_CONFIG.PARALLELISM,
     });
   }
 }

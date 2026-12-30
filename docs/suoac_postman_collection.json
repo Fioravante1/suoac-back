@@ -16,6 +16,53 @@
   },
   "item": [
     {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            },
+            "description": "Pública. 200 enquanto o processo está no ar, sem consultar o banco."
+          },
+          "response": []
+        },
+        {
+          "name": "Ready",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/ready",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "ready"
+              ]
+            },
+            "description": "Pública. 200 com o banco acessível; 503 sem ele, sem detalhes do erro."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
       "name": "Auth",
       "item": [
         {
@@ -48,7 +95,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"coordenador@suoac.dev\",\n  \"password\": \"Senha@123\",\n  \"rememberMe\": false\n}"
+              "raw": "{\n  \"email\": \"coordenador@suoac.dev\",\n  \"password\": \"{{loginPassword}}\",\n  \"rememberMe\": false\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/login",
@@ -59,7 +106,8 @@
                 "auth",
                 "login"
               ]
-            }
+            },
+            "description": "Entra com e-mail e senha.\n\n200: tokens e usuario.\n401: 'Credenciais invalidas', igual para senha errada, e-mail sem conta e conta desativada.\n429 com code LOGIN_THROTTLED: erros seguidos para o mesmo e-mail, venham de onde vierem. Traz retryAfterSeconds e o cabecalho Retry-After. A espera comeca no quinto erro (15 s) e cresce ate 2 minutos; durante ela nem a senha certa e aceita. Zera com login certo, redefinicao de senha pelo e-mail ou 15 minutos sem erros.\n429 sem code: limite de requisicoes por IP."
           },
           "response": []
         },
@@ -153,7 +201,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"currentPassword\": \"80275@Suoac\",\n  \"newPassword\": \"NovaSenha@123\",\n  \"revokeOtherSessions\": true\n}"
+              "raw": "{\n  \"currentPassword\": \"{{loginPassword}}\",\n  \"newPassword\": \"{{newPassword}}\",\n  \"revokeOtherSessions\": true\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/change-password",
@@ -395,7 +443,7 @@
                 "acceptances"
               ]
             },
-            "description": "Aceita o convite: cria o usuario com o nome e o celular confirmados pelo convidado e a senha definida, liga a congregacao e ao papel do convite, consome o token e responde 201 com { accessToken, refreshToken, user } — sessao autenticada, sem passar pelo login.\n\nO usuario NAO cai na troca de senha obrigatoria (mustChangePassword=false): acabou de escolher a senha.\n\nO corpo exige 'name' (nome e sobrenome), 'phone' (DDD + 8 ou 9 digitos; a mascara e removida) e 'password', mesmo quando o convidado nao altera nada: o envio e a confirmacao dos dados. E-mail, papel e congregacao vem do convite, e qualquer outro campo responde 400.\n\nErros, com 'code' no corpo: 404 INVITATION_NOT_FOUND, 410 INVITATION_EXPIRED (com 'invitation'), 409 INVITATION_USED, 403 INVITATION_REVOKED e 409 INVITATION_EMAIL_ALREADY_REGISTERED (o e-mail do convite ja tem conta; o caminho e entrar com a senha).\n\nO token do convite e o valor em claro do link recebido; so o SHA-256 fica no banco. Criar, reenviar e revogar convites ainda nao tem endpoint (Fatia 6).",
+            "description": "Aceita o convite: cria o usuario com o nome e o celular confirmados pelo convidado e a senha definida, liga a congregacao e ao papel do convite, consome o token e responde 201 com { accessToken, refreshToken, user } — sessao autenticada, sem passar pelo login.\n\nO usuario NAO cai na troca de senha obrigatoria (mustChangePassword=false): acabou de escolher a senha.\n\nO corpo exige 'name' (nome e sobrenome), 'phone' (DDD + 8 ou 9 digitos; a mascara e removida) e 'password', mesmo quando o convidado nao altera nada: o envio e a confirmacao dos dados. E-mail, papel e congregacao vem do convite, e qualquer outro campo responde 400.\n\nErros, com 'code' no corpo: 404 INVITATION_NOT_FOUND, 410 INVITATION_EXPIRED (com 'invitation'), 409 INVITATION_USED, 403 INVITATION_REVOKED e 409 INVITATION_EMAIL_ALREADY_REGISTERED (o e-mail do convite ja tem conta; o caminho e entrar com a senha).\n\nQuem ja tem conta no mesmo circuito informa a senha atual: senha errada responde 401, e os erros somam com os do login. Na espera, 429 LOGIN_THROTTLED com 'retryAfterSeconds' e o cabecalho Retry-After.\n\nO token do convite e o valor em claro do link recebido; so o SHA-256 fica no banco. Criar, reenviar e revogar convites ainda nao tem endpoint (Fatia 6).",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"name\": \"Maria Souza\",\n  \"phone\": \"(11) 98765-4321\",\n  \"password\": \"Senha-Segura123\",\n  \"termsVersion\": \"2026-10-25\"\n}"
@@ -535,31 +583,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
-          },
-          "response": []
-        },
-        {
-          "name": "Delete Circuit",
-          "request": {
-            "method": "DELETE",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/circuits/:id",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "circuits",
-                ":id"
-              ],
-              "variable": [
-                {
-                  "key": "id",
-                  "value": "substituir-por-um-uuid-valido"
-                }
-              ]
-            }
+            },
+            "description": "Somente coordenador/assistente do circuito, no próprio circuito. 200: circuito atualizado. 400 dados inválidos; 401 sem sessão; 403 sem permissão; 404 circuito inexistente."
           },
           "response": []
         },
@@ -1411,7 +1436,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Somente coordenador/assistente do circuito, no próprio circuito. O assistente não cria conta de CIRCUIT_COORDINATOR. 201: usuário criado, com troca de senha obrigatória no primeiro acesso. 400 dados inválidos; 401 sem sessão; 403 sem permissão; 404 circuito ou congregação inexistente; 409 e-mail já cadastrado; 422 congregação de outro circuito."
           },
           "response": []
         },
@@ -1446,7 +1472,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Somente coordenador/assistente do circuito, no próprio circuito. 200: lista paginada dos usuários ativos. 400 paginação inválida; 401 sem sessão; 403 sem permissão; 404 circuito inexistente."
           },
           "response": []
         },
@@ -1470,7 +1497,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Somente coordenador/assistente do circuito, em contas do próprio circuito; a própria conta fica em /users/me. 200: usuário. 401 sem sessão; 403 sem permissão; 404 usuário inexistente."
           },
           "response": []
         },
@@ -1503,7 +1531,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Somente coordenador/assistente do circuito, em contas do próprio circuito. O assistente não altera conta de CIRCUIT_COORDINATOR nem atribui esse papel, e ninguém altera o próprio papel nem a própria senha por aqui. O papel novo vale também para os vínculos de congregação da conta. 200: usuário atualizado. 400 dados inválidos; 401 sem sessão; 403 sem permissão; 404 usuário ou congregação inexistente; 409 e-mail já cadastrado; 422 congregação de outro circuito, ou papel de congregação para conta sem congregação."
           },
           "response": []
         },
@@ -1527,7 +1556,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Desativa a conta. Somente coordenador/assistente do circuito, em contas do próprio circuito. O assistente não desativa conta de CIRCUIT_COORDINATOR, e ninguém desativa a própria conta. 204 sem corpo. 401 sem sessão; 403 sem permissão; 404 usuário inexistente."
           },
           "response": []
         }
@@ -1974,15 +2004,39 @@
                   "disabled": true
                 },
                 {
+                  "key": "q",
+                  "value": "12.345.678-9",
+                  "description": "Busca por nome parcial (case-insensitive) ou RG completo, com ou sem pontuação. Com até 4 caracteres de RG (ex.: 1234), busca pelo RG e pelo nome. Preenchido, prevalece sobre name; vazio ou só com espaços, conta como não informado e name volta a valer. Todos os roles.",
+                  "disabled": true
+                },
+                {
                   "key": "name",
                   "value": "joão",
-                  "description": "Busca parcial case-insensitive pelo nome do passageiro. Todos os roles.",
+                  "description": "Busca parcial case-insensitive pelo nome do passageiro. Ignorado quando q vem preenchido; vale quando q está ausente, vazio ou só com espaços. Todos os roles.",
                   "disabled": true
                 },
                 {
                   "key": "eventDayIds",
                   "value": "{{eventDayId}}",
-                  "description": "Filtra inscritos de ao menos um dos dias informados (união). Aceita repetido (eventDayIds=a&eventDayIds=b) ou CSV (eventDayIds=a,b). Todos os roles.",
+                  "description": "Filtra inscritos pelos dias informados, combinados conforme daysMatch (padrão: união). Aceita repetido (eventDayIds=a&eventDayIds=b) ou CSV (eventDayIds=a,b). Todos os roles.",
+                  "disabled": true
+                },
+                {
+                  "key": "daysMatch",
+                  "value": "all",
+                  "description": "Como combinar eventDayIds: any (padrão, ao menos um dos dias) ou all (todos os dias). Outro valor → 400.",
+                  "disabled": true
+                },
+                {
+                  "key": "sort",
+                  "value": "openAmount",
+                  "description": "Ordenação: name (padrão), congregation, openAmount (maior valor em aberto primeiro) ou recent (inscrição mais recente primeiro). Outro valor → 400.",
+                  "disabled": true
+                },
+                {
+                  "key": "withoutSeat",
+                  "value": "true",
+                  "description": "true filtra quem está sem poltrona em ao menos um dia ativo; false não filtra. Outro valor → 400.",
                   "disabled": true
                 }
               ],
@@ -1993,7 +2047,51 @@
                 }
               ]
             },
-            "description": "Lista paginada de passageiros inscritos no evento. Para roles de circuito, cada item inclui congregationName. Filtros (todos opcionais e combináveis com AND): paymentStatus, name e eventDayIds para todos os roles; congregationId apenas para roles de circuito. meta.total reflete os filtros aplicados; financialSummary reflete apenas o escopo (evento + congregação selecionada), sem os filtros de busca. Cada dia em `days` traz `seat`: `{ busId, busNumber, seatNumber }`, ou `null` sem ônibus ou sem vaga (SUC-145)."
+            "description": "Lista paginada de passageiros inscritos no evento. Para roles de circuito, cada item inclui congregationName. Filtros (todos opcionais e combináveis com AND): paymentStatus, q, name, eventDayIds (com daysMatch) e withoutSeat para todos os roles; congregationId apenas para roles de circuito. meta.total reflete os filtros aplicados; financialSummary reflete apenas o escopo (evento + congregação selecionada), sem os filtros de busca. `facets` traz os totais para os filtros: `byStatus` (count, totalAmount, paidAmount e openAmount por PENDING, PARTIAL, PAID e EXEMPT; todos os filtros, menos paymentStatus), `byDay` (dias ativos com going e notGoing; só escopo e busca) e `withoutSeat` (inscritos sem poltrona em ao menos um dia ativo; escopo, busca e dias) (SUC-160). Cada dia em `days` traz `seat`: `{ busId, busNumber, seatNumber }`, ou `null` sem ônibus ou sem vaga (SUC-145)."
+          },
+          "response": []
+        },
+        {
+          "name": "List Passenger Suggestions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/passenger-suggestions?q=jose&limit=5",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "passenger-suggestions"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "jose",
+                  "description": "Obrigatório. Parte do nome (mínimo de 2 caracteres, sem diferenciar maiúsculas nem acentos) ou RG completo, com ou sem pontuação."
+                },
+                {
+                  "key": "limit",
+                  "value": "5",
+                  "description": "Opcional. Inteiro de 1 a 20; padrão 5."
+                },
+                {
+                  "key": "congregationId",
+                  "value": "{{congregationId}}",
+                  "description": "Opcional. Papéis do circuito: qualquer congregação do circuito (404 se não for dele). Papéis da congregação: só as próprias (403 se for outra).",
+                  "disabled": true
+                }
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            },
+            "description": "Sugere cadastros anteriores para o Novo passageiro (SUC-161). Responde uma lista de `{ passengerId, name, rg, phone, congregationId, congregationName, lastEvent, alreadyEnrolled }`. `congregationName` só vem para os papéis do circuito. `lastEvent` é `{ id, title, startDate }` (`startDate` em AAAA-MM-DD), ignora o evento atual e os cancelados e é `null` para quem nunca viajou. `alreadyEnrolled` é `true` se já há inscrição no evento com o mesmo RG, mesmo por outra congregação. Ordem: não inscritos primeiro; depois quem começa pelo texto digitado; depois o nome. Papéis do circuito buscam no circuito inteiro; os da congregação, só nas próprias. Erros: 400 para `q`, `limit` ou `congregationId` inválido; 403 para evento de outro circuito; 404 para evento inexistente ou não visível à congregação (rascunho ou evento de que ela não participa)."
           },
           "response": []
         },
@@ -2214,6 +2312,82 @@
               ]
             },
             "description": "Remove a inscrição e passa as poltronas dela para quem está sem, por ordem de inscrição (SUC-145)."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "PassengerImports",
+      "item": [
+        {
+          "name": "Preview Passenger Import",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Confere a lista sem gravar nada (SUC-162). Cada linha recebe um `status`: `INVALID_NAME`, `INVALID_RG`, `DUPLICATED_IN_FILE`, `ALREADY_ENROLLED`, `EXISTING` (com `passengerId`, o nome do cadastro e `lastEvent`) ou `NEW`. `enrolledCongregation` só vem para os papéis do circuito. `congregationId` é obrigatória para os papéis do circuito e para quem tem mais de uma congregação participante (422 com `field: congregationId`); outra congregação responde 403. Evento fora de OPEN, prazo de inscrição vencido (papéis de congregação), lista finalizada ou congregação fora do evento respondem 422. De 1 a 500 linhas; fora disso, 400.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"congregationId\": \"{{congregationId}}\",\n  \"rows\": [\n    {\n      \"line\": 2,\n      \"name\": \"Maria Santos\",\n      \"rg\": \"98.765.432-X\"\n    },\n    {\n      \"line\": 3,\n      \"name\": \"João Lima\",\n      \"rg\": \"12.345.678-9\"\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/passenger-imports/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "passenger-imports",
+                "preview"
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Confirm Passenger Import",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "description": "Inscreve a lista inteira, tudo ou nada (SUC-162). Linha com problema responde 422 `PASSENGER_IMPORT_INVALID_ROWS` com `invalidRows: [{ line, status }]`; quem já está inscrito é ignorado e contado em `alreadyEnrolledCount`. Falta de vaga não é erro: `days` traz `withoutSeatCount` por dia. `dayIds` vazio, de outro evento ou cancelado responde 422. `congregationId` é obrigatória para os papéis do circuito e para quem tem mais de uma congregação participante (422 com `field: congregationId`); outra congregação responde 403. Evento fora de OPEN, prazo de inscrição vencido (papéis de congregação), lista finalizada ou congregação fora do evento respondem 422. Cadastro removido por outro pedido no meio da gravação responde 409 e nada é gravado. De 1 a 500 linhas; fora disso, 400.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"congregationId\": \"{{congregationId}}\",\n  \"dayIds\": [\n    \"substituir-por-uuid-do-dia\"\n  ],\n  \"rows\": [\n    {\n      \"line\": 2,\n      \"name\": \"Maria Santos\",\n      \"rg\": \"98.765.432-X\"\n    },\n    {\n      \"line\": 3,\n      \"name\": \"João Lima\",\n      \"rg\": \"12.345.678-9\"\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/events/:eventId/passenger-imports",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "events",
+                ":eventId",
+                "passenger-imports"
+              ],
+              "variable": [
+                {
+                  "key": "eventId",
+                  "value": "{{eventId}}"
+                }
+              ]
+            }
           },
           "response": []
         }
@@ -3088,6 +3262,16 @@
     {
       "key": "baseUrl",
       "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "loginPassword",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "newPassword",
+      "value": "",
       "type": "string"
     },
     {

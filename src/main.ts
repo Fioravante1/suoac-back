@@ -69,6 +69,8 @@ async function bootstrap(): Promise<void> {
   // `/auth/change-password` (SUC-125): a defesa é o limite persistente por usuário
   // (5 erros de senha atual em 15 min, `PasswordChangeAttempt`), e um limite por IP
   // atrás do BFF só travaria usuários legítimos uns pelos outros.
+  // `/auth/login` soma a este limite por IP a espera crescente por conta (SUC-177), em
+  // `LoginThrottleService`: erros contra uma mesma conta podem vir de vários endereços.
   const authThrottledPaths = new Set(['/auth/login', '/auth/refresh']);
   fastifyInstance.addHook('onRequest', async (request, reply) => {
     const path = request.url.split('?')[0];

@@ -4,7 +4,7 @@ import type { FastifyReply } from 'fastify';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { SeatReassignmentService } from '../buses/seat-reassignment.service';
 import { XLSX_CONTENT_TYPE } from '../common/export/export.constants';
-import type { EventPassengerResponse } from './interfaces/event-passenger-response.interface';
+import type { EventPassengerFacets, EventPassengerResponse } from './interfaces/event-passenger-response.interface';
 import { EventPassengersController } from './event-passengers.controller';
 import { EventPassengersService } from './event-passengers.service';
 
@@ -49,6 +49,16 @@ function buildResponse(overrides: Partial<EventPassengerResponse> = {}): EventPa
 }
 
 // ── Test Suite ───────────────────────────────────────────────────
+function buildFacets(): EventPassengerFacets {
+  const emptyStatus = { count: 0, totalAmount: '0.00', paidAmount: '0.00', openAmount: '0.00' };
+
+  return {
+    byStatus: { PENDING: emptyStatus, PARTIAL: emptyStatus, PAID: emptyStatus, EXEMPT: emptyStatus },
+    byDay: [],
+    withoutSeat: 0,
+  };
+}
+
 describe('EventPassengersController', () => {
   let controller: EventPassengersController;
   let serviceMock: jest.Mocked<EventPassengersService>;
@@ -130,6 +140,7 @@ describe('EventPassengersController', () => {
           totalPending: '25.00',
           byStatus: { paid: 0, partial: 0, pending: 1, exempt: 0 },
         },
+        facets: buildFacets(),
       };
       serviceMock.findByEvent.mockResolvedValue(expected);
 
@@ -151,6 +162,7 @@ describe('EventPassengersController', () => {
           totalPending: '0.00',
           byStatus: { paid: 0, partial: 0, pending: 0, exempt: 0 },
         },
+        facets: buildFacets(),
       };
       serviceMock.findByEvent.mockResolvedValue(expected);
 
@@ -161,6 +173,10 @@ describe('EventPassengersController', () => {
         congregationId: 'cong-1',
         name: 'joão',
         eventDayIds: ['day-1', 'day-2'],
+        q: '12.345.678-x',
+        daysMatch: 'all' as const,
+        sort: 'openAmount' as const,
+        withoutSeat: true,
       };
       await controller.findByEvent('event-1', query, USER);
 

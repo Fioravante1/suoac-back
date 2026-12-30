@@ -31,20 +31,24 @@ import type {
 import { PdfService } from '../common/pdf/pdf.service';
 import { XlsxService } from '../common/xlsx/xlsx.service';
 import { formatPhone } from '../common/phone/phone.util';
+import { isRgFormat, isShortRgFormat, normalizeRg } from '../common/validators/rg.util';
 import { CongregationEventStatusService } from '../congregation-event-status/congregation-event-status.service';
 import type { Prisma } from '../generated/prisma/client';
 import { EventDayStatus, EventStatus, EventType, PaymentStatus } from '../generated/prisma/enums';
 import { assertCongregationParticipates, EVENT_PARTICIPATING_CONGREGATIONS } from '../events/event-participation.util';
-import { lockEventShared } from '../events/event-lock.util';
+import { lockEvent, lockEventShared } from '../events/event-lock.util';
 import { composeEventTitle } from '../events/event-type.util';
 import { PassengersService } from '../passengers/passengers.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { lockEventPassenger } from './event-passenger-lock.util';
 import type { CreateEventPassengerDto } from './dto/create-event-passenger.dto';
-import type { EventPassengerQueryDto } from './dto/event-passenger-query.dto';
+import type { DaysMatchMode, EventPassengerQueryDto, EventPassengerSort } from './dto/event-passenger-query.dto';
 import type { UpdateEventPassengerDaysDto } from './dto/update-event-passenger-days.dto';
 import type {
   EventPassengerDayResponse,
+  EventPassengerDayFacet,
+  EventPassengerFacets,
+  EventPassengerStatusFacet,
   SeatResponse,
   EventPassengerFinancialSummary,
   EventPassengerResponse,
@@ -78,6 +82,34 @@ const ENROLLMENT_WITH_SEATS = {
   passenger: true,
   eventPassengerDays: ENROLLMENT_DAYS,
 } satisfies Prisma.EventPassengerInclude;
+
+const ENROLLMENT_LIST_ITEM = {
+  passenger: true,
+  congregation: { select: { name: true } },
+  eventPassengerDays: ENROLLMENT_DAYS,
+} satisfies Prisma.EventPassengerInclude;
+
+type EnrollmentListItem = Prisma.EventPassengerGetPayload<{ include: typeof ENROLLMENT_LIST_ITEM }>;
+
+/** Inscrição sem poltrona em ao menos um dia ativo; dia cancelado não conta. */
+const WITHOUT_SEAT_WHERE = {
+  eventPassengerDays: { some: { busId: null, eventDay: { status: EventDayStatus.ACTIVE } } },
+} satisfies Prisma.EventPassengerWhereInput;
+
+/** Todas terminam no `id`: sem desempate único, a mesma inscrição se repete ou some entre páginas. */
+const ENROLLMENT_ORDER_BY = {
+  name: [{ passenger: { name: 'asc' } }, { id: 'asc' }],
+  congregation: [{ congregation: { name: 'asc' } }, { passenger: { name: 'asc' } }, { id: 'asc' }],
+  recent: [{ createdAt: 'desc' }, { id: 'asc' }],
+} satisfies Record<Exclude<EventPassengerSort, 'openAmount'>, Prisma.EventPassengerOrderByWithRelationInput[]>;
+
+/** Recortes da listagem: o da própria lista e os de cada facet. */
+interface EnrollmentListWheres {
+  list: Prisma.EventPassengerWhereInput;
+  byStatus: Prisma.EventPassengerWhereInput;
+  byDay: Prisma.EventPassengerWhereInput;
+  withoutSeat: Prisma.EventPassengerWhereInput;
+}
 
 type EnrollmentWithSeats = Prisma.EventPassengerGetPayload<{ include: typeof ENROLLMENT_WITH_SEATS }>;
 const LOCKED_EVENT_INCLUDE = {
@@ -142,27 +174,8 @@ export class EventPassengersService {
       resolved = await this.resolveInlinePassenger(user, congregationId, dto);
     }
 
-    const existingEnrollment = await this.prisma.client.eventPassenger.findUnique({
-      where: { eventId_passengerId: { eventId, passengerId: resolved.passengerId } },
-    });
-
-    if (existingEnrollment) {
-      this.logger.warn(`Passageiro já inscrito no evento — eventId=${eventId}, passengerId=${resolved.passengerId}`);
-      throw new ConflictException('Passageiro já inscrito neste evento');
-    }
-
-    const crossCongregation = await this.prisma.client.eventPassenger.findFirst({
-      where: {
-        eventId,
-        passenger: { rgHash: resolved.rgHash },
-        NOT: { passengerId: resolved.passengerId },
-      },
-    });
-
-    if (crossCongregation) {
-      this.logger.warn(`RG duplicado cross-congregation — eventId=${eventId}, passengerId=${resolved.passengerId}`);
-      throw new ConflictException('Já existe um passageiro com este RG inscrito neste evento');
-    }
+    // Recusa cedo, sem travar o evento; quem garante a unicidade é a mesma conferência dentro da transação.
+    await this.ensureNotEnrolled(this.prisma.client, eventId, resolved.passengerId, resolved.rgHash);
 
     const created = await this.prisma.client.$transaction((tx) => this.enroll(tx, eventId, dto, resolved, user));
 
@@ -177,6 +190,9 @@ export class EventPassengersService {
    * participação da congregação são lidos com o evento travado: uma mudança no meio não pode deixar
    * poltrona em dia cancelado nem inscrito de congregação que saiu do evento. Falta de vaga não
    * é erro, a pessoa fica inscrita sem poltrona.
+   *
+   * A trava é exclusiva porque nenhuma constraint impede o mesmo RG em duas congregações: só uma
+   * inscrição por vez confere e grava no evento, mesmo em dias diferentes.
    */
   private async enroll(
     tx: Prisma.TransactionClient,
@@ -185,8 +201,22 @@ export class EventPassengersService {
     resolved: { passengerId: string; congregationId: string },
     user: JwtPayload,
   ): Promise<EnrollmentWithSeats> {
+    await lockEvent(tx, eventId);
+
     const event = await this.loadLockedOpenEvent(tx, eventId);
     assertCongregationParticipates(event, resolved.congregationId);
+
+    const passenger = await tx.passenger.findUnique({
+      where: { id: resolved.passengerId },
+      select: { rgHash: true },
+    });
+
+    if (!passenger) {
+      this.logger.warn(`Passageiro removido durante a inscrição — id=${resolved.passengerId}`);
+      throw new NotFoundException('Passageiro não encontrado');
+    }
+
+    await this.ensureNotEnrolled(tx, eventId, resolved.passengerId, passenger.rgHash);
 
     const activeDays = event.eventDays.filter((d) => d.status === EventDayStatus.ACTIVE);
     const selectedDayIds = this.resolveSelectedDays(event.type, activeDays, dto.dayIds);
@@ -239,6 +269,32 @@ export class EventPassengersService {
     return enrollment;
   }
 
+  /** Recusa com `409` a pessoa já inscrita e o RG já inscrito no evento por outro cadastro. */
+  private async ensureNotEnrolled(
+    db: Prisma.TransactionClient,
+    eventId: string,
+    passengerId: string,
+    rgHash: string,
+  ): Promise<void> {
+    const existingEnrollment = await db.eventPassenger.findUnique({
+      where: { eventId_passengerId: { eventId, passengerId } },
+    });
+
+    if (existingEnrollment) {
+      this.logger.warn(`Passageiro já inscrito no evento — eventId=${eventId}, passengerId=${passengerId}`);
+      throw new ConflictException('Passageiro já inscrito neste evento');
+    }
+
+    const crossCongregation = await db.eventPassenger.findFirst({
+      where: { eventId, passenger: { rgHash }, NOT: { passengerId } },
+    });
+
+    if (crossCongregation) {
+      this.logger.warn(`RG duplicado cross-congregation — eventId=${eventId}, passengerId=${passengerId}`);
+      throw new ConflictException('Já existe um passageiro com este RG inscrito neste evento');
+    }
+  }
+
   async findByEvent(
     eventId: string,
     user: JwtPayload,
@@ -282,28 +338,13 @@ export class EventPassengersService {
       ...(congregationScope ? { congregationId: congregationScope } : {}),
     };
 
-    // filteredWhere = baseWhere + filtros de busca — usado em findMany/count (meta.total).
-    const filteredWhere: Prisma.EventPassengerWhereInput = {
-      ...baseWhere,
-      ...(query.paymentStatus ? { paymentStatus: query.paymentStatus } : {}),
-      ...(query.name ? { passenger: { name: { contains: query.name, mode: 'insensitive' } } } : {}),
-      ...(eventDayIds ? { eventPassengerDays: { some: { eventDayId: { in: eventDayIds } } } } : {}),
-    };
+    const wheres = this.buildListWheres(baseWhere, query, eventDayIds);
 
-    const [data, total, financialSummary] = await Promise.all([
-      this.prisma.client.eventPassenger.findMany({
-        where: filteredWhere,
-        orderBy: { passenger: { name: 'asc' } },
-        skip: (page - 1) * limit,
-        take: limit,
-        include: {
-          passenger: true,
-          congregation: { select: { name: true } },
-          eventPassengerDays: ENROLLMENT_DAYS,
-        },
-      }),
-      this.prisma.client.eventPassenger.count({ where: filteredWhere }),
+    const [data, total, financialSummary, facets] = await Promise.all([
+      this.findEnrollmentPage(wheres.list, query.sort ?? 'name', page, limit),
+      this.prisma.client.eventPassenger.count({ where: wheres.list }),
       this.buildFinancialSummary(baseWhere),
+      this.buildFacets(eventId, wheres),
     ]);
 
     return {
@@ -315,7 +356,215 @@ export class EventPassengersService {
         totalPages: Math.ceil(total / limit),
       },
       financialSummary,
+      facets,
     };
+  }
+
+  /** Monta os recortes da lista e das facets a partir do escopo (evento + congregação). */
+  private buildListWheres(
+    baseWhere: Prisma.EventPassengerWhereInput,
+    query: EventPassengerQueryDto,
+    eventDayIds?: string[],
+  ): EnrollmentListWheres {
+    const searchWhere = { ...baseWhere, ...this.buildSearchFilter(query) };
+    const daysWhere = { ...searchWhere, ...this.buildDaysFilter(eventDayIds, query.daysMatch) };
+    // `AND` por fora: o filtro de dias também usa `eventPassengerDays` e seria sobrescrito.
+    const withoutSeat = { AND: [daysWhere, WITHOUT_SEAT_WHERE] };
+    const byStatus = query.withoutSeat ? withoutSeat : daysWhere;
+
+    return {
+      list: { ...byStatus, ...(query.paymentStatus ? { paymentStatus: query.paymentStatus } : {}) },
+      byStatus,
+      byDay: searchWhere,
+      withoutSeat,
+    };
+  }
+
+  /**
+   * `q` casa RG completo (pelo hash) ou nome parcial, e prevalece sobre `name`, que é só nome. Vazio,
+   * `q` conta como não informado. RG curto demais para se distinguir de um nome busca pelos dois.
+   */
+  private buildSearchFilter({ q, name }: EventPassengerQueryDto): Prisma.EventPassengerWhereInput {
+    if (q && isRgFormat(q)) {
+      return { passenger: this.buildRgFilter(q) };
+    }
+
+    if (q && isShortRgFormat(q)) {
+      return { passenger: { OR: [this.buildRgFilter(q), this.buildNameFilter(q)] } };
+    }
+
+    const partialName = q || name;
+
+    return partialName ? { passenger: this.buildNameFilter(partialName) } : {};
+  }
+
+  private buildRgFilter(rg: string): Prisma.PassengerWhereInput {
+    return { rgHash: this.encryption.hash(normalizeRg(rg)) };
+  }
+
+  private buildNameFilter(partialName: string): Prisma.PassengerWhereInput {
+    return { name: { contains: partialName, mode: 'insensitive' } };
+  }
+
+  private buildDaysFilter(eventDayIds?: string[], daysMatch?: DaysMatchMode): Prisma.EventPassengerWhereInput {
+    if (!eventDayIds) {
+      return {};
+    }
+
+    if (daysMatch === 'all') {
+      return { AND: eventDayIds.map((eventDayId) => ({ eventPassengerDays: { some: { eventDayId } } })) };
+    }
+
+    return { eventPassengerDays: { some: { eventDayId: { in: eventDayIds } } } };
+  }
+
+  private async findEnrollmentPage(
+    where: Prisma.EventPassengerWhereInput,
+    sort: EventPassengerSort,
+    page: number,
+    limit: number,
+  ): Promise<EnrollmentListItem[]> {
+    const skip = (page - 1) * limit;
+
+    if (sort === 'openAmount') {
+      return this.findEnrollmentPageByOpenAmount(where, skip, limit);
+    }
+
+    return this.prisma.client.eventPassenger.findMany({
+      where,
+      orderBy: ENROLLMENT_ORDER_BY[sort],
+      skip,
+      take: limit,
+      include: ENROLLMENT_LIST_ITEM,
+    });
+  }
+
+  /**
+   * O valor em aberto é calculado, e o `orderBy` do Prisma só aceita coluna. O recorte continua
+   * saindo do mesmo `where` das outras ordenações, para que escopo e filtros não sejam reescritos
+   * em SQL: a query crua recebe os IDs já filtrados e só ordena e pagina.
+   */
+  private async findEnrollmentPageByOpenAmount(
+    where: Prisma.EventPassengerWhereInput,
+    skip: number,
+    limit: number,
+  ): Promise<EnrollmentListItem[]> {
+    const matches = await this.prisma.client.eventPassenger.findMany({ where, select: { id: true } });
+
+    if (matches.length === 0) {
+      return [];
+    }
+
+    const matchIds = matches.map(({ id }) => id);
+    const pageRows = await this.prisma.client.$queryRaw<Array<{ id: string }>>`
+      SELECT ep.id
+      FROM event_passengers ep
+      JOIN passengers p ON p.id = ep.passenger_id
+      WHERE ep.id = ANY(${matchIds}::uuid[])
+      ORDER BY
+        CASE WHEN ep.payment_status = 'EXEMPT' THEN 0 ELSE GREATEST(0, ep.total_amount - ep.paid_amount) END DESC,
+        lower(p.name) ASC,
+        ep.id ASC
+      LIMIT ${limit} OFFSET ${skip}
+    `;
+    const pageIds = pageRows.map(({ id }) => id);
+
+    const enrollments = await this.prisma.client.eventPassenger.findMany({
+      where: { id: { in: pageIds } },
+      include: ENROLLMENT_LIST_ITEM,
+    });
+    const enrollmentById = new Map(enrollments.map((enrollment) => [enrollment.id, enrollment]));
+
+    // Inscrição removida entre as duas leituras fica de fora.
+    return pageIds.flatMap((id) => enrollmentById.get(id) ?? []);
+  }
+
+  private async buildFacets(eventId: string, wheres: EnrollmentListWheres): Promise<EventPassengerFacets> {
+    const [byStatus, byDay, withoutSeat] = await Promise.all([
+      this.buildStatusFacets(wheres.byStatus),
+      this.buildDayFacets(eventId, wheres.byDay),
+      this.prisma.client.eventPassenger.count({ where: wheres.withoutSeat }),
+    ]);
+
+    return { byStatus, byDay, withoutSeat };
+  }
+
+  private async buildStatusFacets(where: Prisma.EventPassengerWhereInput): Promise<EventPassengerFacets['byStatus']> {
+    const breakdown = await this.prisma.client.eventPassenger.groupBy({
+      by: ['paymentStatus'],
+      where,
+      _count: true,
+      _sum: { totalAmount: true, paidAmount: true },
+    });
+
+    const toFacet = (status: PaymentStatus): EventPassengerStatusFacet => {
+      const entry = breakdown.find(({ paymentStatus }) => paymentStatus === status);
+
+      return {
+        count: entry?._count ?? 0,
+        totalAmount: formatMoney(entry?._sum.totalAmount),
+        paidAmount: formatMoney(entry?._sum.paidAmount),
+        openAmount: this.calculateOpenAmount(status, entry?._sum),
+      };
+    };
+
+    return {
+      [PaymentStatus.PENDING]: toFacet(PaymentStatus.PENDING),
+      [PaymentStatus.PARTIAL]: toFacet(PaymentStatus.PARTIAL),
+      [PaymentStatus.PAID]: toFacet(PaymentStatus.PAID),
+      [PaymentStatus.EXEMPT]: toFacet(PaymentStatus.EXEMPT),
+    };
+  }
+
+  /**
+   * Isento não deve nada. Pago a mais também não: só acontece em `PAID`, em que ninguém deve, e por
+   * isso zerar a soma negativa equivale a zerar inscrição por inscrição.
+   */
+  private calculateOpenAmount(
+    status: PaymentStatus,
+    sums?: { totalAmount: Prisma.Decimal | null; paidAmount: Prisma.Decimal | null },
+  ): string {
+    const openAmount = subtractMoney(sums?.totalAmount, sums?.paidAmount);
+
+    if (status === PaymentStatus.EXEMPT || compareMoney(openAmount, 0) < 0) {
+      return formatMoney(0);
+    }
+
+    return openAmount;
+  }
+
+  /**
+   * O total e a contagem por dia saem do mesmo snapshot (`RepeatableRead`): uma inscrição gravada
+   * entre as duas leituras faria `going` passar do total e `notGoing` ficar negativo.
+   */
+  private async buildDayFacets(
+    eventId: string,
+    where: Prisma.EventPassengerWhereInput,
+  ): Promise<EventPassengerDayFacet[]> {
+    const [total, activeDays] = await this.prisma.client.$transaction(
+      [
+        this.prisma.client.eventPassenger.count({ where }),
+        this.prisma.client.eventDay.findMany({
+          where: { eventId, status: EventDayStatus.ACTIVE },
+          orderBy: { dayNumber: 'asc' },
+          select: {
+            id: true,
+            dayNumber: true,
+            label: true,
+            _count: { select: { eventPassengerDays: { where: { eventPassenger: where } } } },
+          },
+        }),
+      ],
+      { isolationLevel: 'RepeatableRead' },
+    );
+
+    return activeDays.map((day) => ({
+      eventDayId: day.id,
+      dayNumber: day.dayNumber,
+      label: day.label,
+      going: day._count.eventPassengerDays,
+      notGoing: total - day._count.eventPassengerDays,
+    }));
   }
 
   async exportPdf(
@@ -953,7 +1202,7 @@ export class EventPassengersService {
         throw error;
       }
 
-      const normalizedRg = dto.rg!.replace(/[.-]/g, '').toUpperCase();
+      const normalizedRg = normalizeRg(dto.rg!);
       const rgHash = this.encryption.hash(normalizedRg);
 
       const existing = await this.prisma.client.passenger.findUnique({

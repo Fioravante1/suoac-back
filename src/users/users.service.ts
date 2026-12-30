@@ -1,7 +1,15 @@
-import { ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
+import { checkCanManageRole, checkCircuitRole } from '../common/authorization/role-policy.util';
 import { HashingService } from '../common/hashing/hashing.service';
 import { normalizeEmail } from '../common/validators/email.transform';
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
@@ -11,6 +19,7 @@ import type { CreateUserDto } from './dto/create-user.dto';
 import type { UpdateMyProfileDto } from './dto/update-my-profile.dto';
 import type { UpdateUserDto } from './dto/update-user.dto';
 import type { UserResponse } from './interfaces/user-response.interface';
+import { lockUser } from './user-lock.util';
 
 @Injectable()
 export class UsersService {
@@ -23,6 +32,9 @@ export class UsersService {
   ) {}
 
   async create(circuitId: string, dto: CreateUserDto, caller: JwtPayload): Promise<UserResponse> {
+    checkCircuitRole(caller, 'criar usuários');
+    checkCircuitOwnership(caller, circuitId);
+    checkCanManageRole(caller, dto.role);
     await this.ensureCircuitExists(circuitId);
     await this.ensureCongregationBelongsToCircuit(dto.congregationId, circuitId);
     const email = normalizeEmail(dto.email);
@@ -72,6 +84,7 @@ export class UsersService {
     page: number,
     limit: number,
   ): Promise<PaginatedResponse<UserResponse>> {
+    checkCircuitRole(user, 'listar os usuários do circuito');
     // Defense-in-depth: além do CircuitOwnershipGuard (que valida :circuitId no path),
     // o service valida o escopo pelo claim do token — nunca confiando apenas na URL.
     checkCircuitOwnership(user, circuitId);
@@ -103,6 +116,7 @@ export class UsersService {
   }
 
   async findOne(id: string, caller: JwtPayload): Promise<UserResponse> {
+    checkCircuitRole(caller, 'consultar usuários');
     const user = await this.prisma.client.user.findUnique({
       where: { id },
     });
@@ -175,43 +189,66 @@ export class UsersService {
     return this.toUserResponse(updated, true);
   }
 
+  /**
+   * Conferências e escrita ficam na mesma transação, com a conta travada: sem isso, o papel do alvo
+   * poderia mudar entre a conferência da hierarquia e a gravação.
+   */
   async update(id: string, dto: UpdateUserDto, caller: JwtPayload): Promise<UserResponse> {
-    const existing = await this.findOneRaw(id, caller);
+    checkCircuitRole(caller, 'alterar usuários');
+
+    // A própria senha muda em `/auth/change-password`, que exige a atual.
+    if (dto.password !== undefined && id === caller.sub) {
+      throw new ForbiddenException('Use a troca de senha para alterar a própria senha');
+    }
 
     const email = dto.email === undefined ? undefined : normalizeEmail(dto.email);
-
-    if (email !== undefined) {
-      await this.ensureEmailUnique(email, id);
-    }
-
-    if (dto.congregationId !== undefined) {
-      await this.ensureCongregationBelongsToCircuit(dto.congregationId, existing.circuitId);
-    }
-
+    // Hash antes da transação: é lento de propósito, e a conta ficaria travada enquanto ele roda.
     const passwordHash = dto.password ? await this.hashing.hash(dto.password) : undefined;
     const isPasswordReset = passwordHash !== undefined;
-    const congregationChanged = dto.congregationId !== undefined && dto.congregationId !== existing.congregationId;
-    const shouldRevokeSessions = isPasswordReset || congregationChanged;
 
-    const updateUser = this.prisma.client.user.update({
-      where: { id },
-      data: {
-        ...(dto.name !== undefined && { name: dto.name }),
-        ...(email !== undefined && { email }),
-        ...(dto.phone !== undefined && { phone: dto.phone }),
-        ...(passwordHash !== undefined && { passwordHash }),
-        ...(dto.role !== undefined && { role: dto.role }),
-        ...(dto.congregationId !== undefined && { congregationId: dto.congregationId }),
-        // Reset de senha por admin ou troca de congregação invalida sessões ativas
-        // (evita tokens com flag ou `congregationIds` desatualizados).
-        ...(isPasswordReset && { mustChangePassword: true }),
-        ...(shouldRevokeSessions && { sessionVersion: { increment: 1 } }),
-      },
+    const { existing, updated } = await this.prisma.client.$transaction(async (tx) => {
+      const current = await this.lockManageableUser(tx, id, caller);
+      this.ensureRoleChangeAllowed(current, dto, caller);
+
+      if (email !== undefined) {
+        await this.ensureEmailUnique(email, id, tx);
+      }
+
+      if (dto.congregationId !== undefined) {
+        await this.ensureCongregationBelongsToCircuit(dto.congregationId, current.circuitId, tx);
+      }
+
+      const congregationChanged = dto.congregationId !== undefined && dto.congregationId !== current.congregationId;
+      const shouldRevokeSessions = isPasswordReset || congregationChanged;
+
+      const saved = await tx.user.update({
+        where: { id },
+        data: {
+          ...(dto.name !== undefined && { name: dto.name }),
+          ...(email !== undefined && { email }),
+          ...(dto.phone !== undefined && { phone: dto.phone }),
+          ...(passwordHash !== undefined && { passwordHash }),
+          ...(dto.role !== undefined && { role: dto.role }),
+          ...(dto.congregationId !== undefined && { congregationId: dto.congregationId }),
+          // Reset de senha por admin ou troca de congregação invalida sessões ativas
+          // (evita tokens com flag ou `congregationIds` desatualizados).
+          ...(isPasswordReset && { mustChangePassword: true }),
+          ...(shouldRevokeSessions && { sessionVersion: { increment: 1 } }),
+        },
+      });
+
+      if (shouldRevokeSessions) {
+        await tx.session.deleteMany({ where: { userId: id } });
+      }
+
+      if (isPasswordReset) {
+        await tx.passwordChangeAttempt.deleteMany({ where: { userId: id } });
+      }
+
+      await this.syncCongregationLinks(tx, current, dto, congregationChanged);
+
+      return { existing: current, updated: saved };
     });
-
-    const updated = shouldRevokeSessions
-      ? await this.updateWithSideEffects(updateUser, existing, dto, isPasswordReset, congregationChanged)
-      : await updateUser;
 
     this.logger.log(`Usuario atualizado — id=${id}`);
 
@@ -225,67 +262,18 @@ export class UsersService {
     return this.toUserResponse(updated, this.canViewPhone(caller, updated.id));
   }
 
-  /**
-   * Grava o usuário e aplica efeitos colaterais na mesma transação: revoga sessões,
-   * limpa tentativas de senha (no reset) e sincroniza `user_congregations` quando a
-   * congregação primária muda (evitando manter acesso indevido à congregação antiga).
-   */
-  private async updateWithSideEffects<T>(
-    update: Prisma.PrismaPromise<T>,
-    existing: User,
-    dto: UpdateUserDto,
-    isPasswordReset: boolean,
-    congregationChanged: boolean,
-  ): Promise<T> {
-    const operations: Prisma.PrismaPromise<unknown>[] = [
-      update,
-      this.prisma.client.session.deleteMany({ where: { userId: existing.id } }),
-    ];
-
-    if (isPasswordReset) {
-      operations.push(this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId: existing.id } }));
-    }
-
-    if (congregationChanged && existing.congregationId) {
-      operations.push(
-        this.prisma.client.userCongregation.deleteMany({
-          where: { userId: existing.id, congregationId: existing.congregationId },
-        }),
-      );
-    }
-
-    if (congregationChanged && dto.congregationId) {
-      operations.push(
-        this.prisma.client.userCongregation.upsert({
-          where: {
-            userId_congregationId: {
-              userId: existing.id,
-              congregationId: dto.congregationId,
-            },
-          },
-          create: {
-            userId: existing.id,
-            congregationId: dto.congregationId,
-            role: dto.role ?? existing.role,
-          },
-          update: {
-            role: dto.role ?? existing.role,
-          },
-        }),
-      );
-    }
-
-    const [updated] = await this.prisma.client.$transaction(operations);
-
-    return updated as T;
-  }
-
   async remove(id: string, caller: JwtPayload): Promise<void> {
-    const existing = await this.findOne(id, caller);
+    checkCircuitRole(caller, 'desativar usuários');
 
-    const updated = await this.prisma.client.user.update({
-      where: { id },
-      data: { isActive: false },
+    if (id === caller.sub) {
+      throw new ForbiddenException('Ninguém pode desativar a própria conta');
+    }
+
+    const { existing, updated } = await this.prisma.client.$transaction(async (tx) => {
+      const current = await this.lockManageableUser(tx, id, caller);
+      const saved = await tx.user.update({ where: { id }, data: { isActive: false } });
+
+      return { existing: current, updated: saved };
     });
 
     this.logger.log(`Usuario desativado (soft-delete) — id=${id}`);
@@ -364,8 +352,12 @@ export class UsersService {
     }
   }
 
-  private async ensureCongregationBelongsToCircuit(congregationId: string, circuitId: string): Promise<void> {
-    const congregation = await this.prisma.client.congregation.findUnique({
+  private async ensureCongregationBelongsToCircuit(
+    congregationId: string,
+    circuitId: string,
+    db: Prisma.TransactionClient = this.prisma.client,
+  ): Promise<void> {
+    const congregation = await db.congregation.findUnique({
       where: { id: congregationId },
     });
 
@@ -382,8 +374,12 @@ export class UsersService {
     }
   }
 
-  private async ensureEmailUnique(email: string, excludeId?: string): Promise<void> {
-    const existing = await this.prisma.client.user.findUnique({
+  private async ensureEmailUnique(
+    email: string,
+    excludeId?: string,
+    db: Prisma.TransactionClient = this.prisma.client,
+  ): Promise<void> {
+    const existing = await db.user.findUnique({
       where: { email: normalizeEmail(email) },
     });
 
@@ -393,10 +389,10 @@ export class UsersService {
     }
   }
 
-  private async findOneRaw(id: string, caller: JwtPayload): Promise<User> {
-    const user = await this.prisma.client.user.findUnique({
-      where: { id },
-    });
+  /** Trava a conta, relê e confere circuito e hierarquia. Lança `404` ou `403` antes de qualquer escrita. */
+  private async lockManageableUser(tx: Prisma.TransactionClient, id: string, caller: JwtPayload): Promise<User> {
+    await lockUser(tx, id);
+    const user = await tx.user.findUnique({ where: { id } });
 
     if (!user) {
       this.logger.warn(`Usuario nao encontrado — id=${id}`);
@@ -404,8 +400,57 @@ export class UsersService {
     }
 
     checkCircuitOwnership(caller, user.circuitId);
+    checkCanManageRole(caller, user.role);
 
     return user;
+  }
+
+  private ensureRoleChangeAllowed(existing: User, dto: UpdateUserDto, caller: JwtPayload): void {
+    if (dto.role === undefined || dto.role === existing.role) {
+      return;
+    }
+
+    if (existing.id === caller.sub) {
+      throw new ForbiddenException('Ninguém pode alterar o próprio papel');
+    }
+
+    checkCanManageRole(caller, dto.role);
+
+    // Papel de congregação sem congregação não acessa nada: a conta de circuito pode não ter uma.
+    if (!isCircuitRole(dto.role) && !(dto.congregationId ?? existing.congregationId)) {
+      throw new UnprocessableEntityException('Informe a congregação para atribuir um papel de congregação');
+    }
+  }
+
+  /**
+   * Mantém `user_congregations` coerente com a conta: troca o vínculo da congregação principal, para
+   * não sobrar acesso à antiga, e leva o papel novo a todos os vínculos. O papel é um só por conta,
+   * tanto no cadastro quanto no aceite de convite.
+   */
+  private async syncCongregationLinks(
+    tx: Prisma.TransactionClient,
+    existing: User,
+    dto: UpdateUserDto,
+    congregationChanged: boolean,
+  ): Promise<void> {
+    const userId = existing.id;
+    const role = dto.role ?? existing.role;
+
+    if (congregationChanged && existing.congregationId) {
+      await tx.userCongregation.deleteMany({ where: { userId, congregationId: existing.congregationId } });
+    }
+
+    if (congregationChanged && dto.congregationId) {
+      await tx.userCongregation.upsert({
+        where: { userId_congregationId: { userId, congregationId: dto.congregationId } },
+        create: { userId, congregationId: dto.congregationId, role },
+        update: { role },
+      });
+    }
+
+    if (dto.role !== undefined) {
+      await tx.userCongregation.updateMany({ where: { userId }, data: { role } });
+    }
   }
 
   /**

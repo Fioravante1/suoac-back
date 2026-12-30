@@ -2,6 +2,7 @@ import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nest
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
+import { checkCircuitRole } from '../common/authorization/role-policy.util';
 import { UserRole } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
 import type { UpdateCircuitDto } from './dto/update-circuit.dto';
@@ -106,6 +107,7 @@ export class CircuitsService {
   }
 
   async update(id: string, dto: UpdateCircuitDto, user: JwtPayload): Promise<CircuitResponse> {
+    checkCircuitRole(user, 'alterar o circuito');
     const existing = await this.findOne(id, user);
     const name = dto.name?.trim().toUpperCase();
 
@@ -130,37 +132,6 @@ export class CircuitsService {
       .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
 
     return circuit;
-  }
-
-  async remove(id: string, user: JwtPayload): Promise<void> {
-    const existing = await this.findOne(id, user);
-
-    // Gravar ANTES do delete — cascade Circuit → User → AuditLog pode destruir o executor
-    try {
-      await this.auditLogService.log('DELETE', 'Circuit', id, user.sub, {
-        oldValues: existing as unknown as Record<string, unknown>,
-        newValues: null,
-        actor: this.toAuditActor(user),
-      });
-    } catch (err: unknown) {
-      this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log');
-    }
-
-    await this.prisma.client.circuit.delete({
-      where: { id },
-    });
-
-    this.logger.warn(`Circuito removido (hard-delete) — id=${id}`);
-  }
-
-  private toAuditActor(user: JwtPayload): Record<string, unknown> {
-    return {
-      userId: user.sub,
-      email: user.email,
-      role: user.role,
-      circuitId: user.circuitId,
-      congregationId: user.congregationId,
-    };
   }
 
   private toResponse(circuit: CircuitResponse): CircuitResponse {

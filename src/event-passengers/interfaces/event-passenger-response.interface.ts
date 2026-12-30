@@ -1,4 +1,5 @@
 import type { PaginationMeta } from '../../common/interfaces/paginated-response.interface';
+import type { PaymentStatus } from '../../generated/prisma/enums';
 
 export interface SeatResponse {
   busId: string;
@@ -44,8 +45,34 @@ export interface EventPassengerFinancialSummary {
   byStatus: { paid: number; partial: number; pending: number; exempt: number };
 }
 
+export interface EventPassengerStatusFacet {
+  count: number;
+  totalAmount: string;
+  paidAmount: string;
+  /** Valor em aberto; sempre `"0.00"` para isentos. */
+  openAmount: string;
+}
+
+export interface EventPassengerDayFacet {
+  eventDayId: string;
+  dayNumber: number;
+  label: string;
+  going: number;
+  notGoing: number;
+}
+
+export interface EventPassengerFacets {
+  /** Respeita todos os filtros, menos `paymentStatus`. */
+  byStatus: Record<PaymentStatus, EventPassengerStatusFacet>;
+  /** Dias ativos do evento, por `dayNumber`. Respeita só o escopo e a busca. */
+  byDay: EventPassengerDayFacet[];
+  /** Inscritos sem poltrona em ao menos um dia ativo. Respeita o escopo, a busca e os dias. */
+  withoutSeat: number;
+}
+
 export interface PaginatedPassengerResponse {
   data: EventPassengerResponse[];
   meta: PaginationMeta;
   financialSummary: EventPassengerFinancialSummary;
+  facets: EventPassengerFacets;
 }

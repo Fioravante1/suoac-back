@@ -209,6 +209,12 @@
     datetime created_at
   }
 
+  LoginThrottle {
+    string key_hash PK
+    int failed_attempts
+    datetime last_failed_at
+  }
+
   AuditLog {
     uuid id PK
     uuid user_id FK nullable

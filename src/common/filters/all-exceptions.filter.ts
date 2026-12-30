@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException, Logger } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client';
+import { PASSENGER_IMPORT_INVALID_ROWS_CODE } from '../../passenger-imports/passenger-import.constants';
 import type { FastifyReply } from 'fastify';
 
 interface ErrorResponseBody {
@@ -41,12 +42,26 @@ interface ErrorResponseBody {
   remainingAttempts?: number;
   /** Fim do bloqueio da troca de senha, em ISO 8601 (SUC-125); acompanha o `429 PASSWORD_CHANGE_LOCKED`. */
   lockedUntil?: string;
-  /** Segundos até o fim do bloqueio (SUC-125); acompanha o `429 PASSWORD_CHANGE_LOCKED`. */
+  /**
+   * Segundos até poder tentar de novo; acompanha o `429 PASSWORD_CHANGE_LOCKED` (SUC-125) e o
+   * `429 LOGIN_THROTTLED` (SUC-177). Sai também no cabeçalho `Retry-After`.
+   */
   retryAfterSeconds?: number;
+  /** Linhas recusadas da lista de passageiros (SUC-162); acompanha o `422 PASSENGER_IMPORT_INVALID_ROWS`. */
+  invalidRows?: { line: number; status: string }[];
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isInvalidRow(value: unknown): value is { line: number; status: string } {
+  return isPlainObject(value) && typeof value['line'] === 'number' && typeof value['status'] === 'string';
+}
+
+/** Só `line` e `status` saem na resposta: a linha da planilha tem nome e RG. */
+function projectInvalidRows(rows: unknown[]): { line: number; status: string }[] {
+  return rows.filter(isInvalidRow).map(({ line, status }) => ({ line, status }));
 }
 
 const TOO_MANY_REQUESTS_MESSAGE = 'Muitas requisições em pouco tempo. Aguarde um instante e tente novamente.';
@@ -78,6 +93,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     if (statusCode >= 500) {
       this.logger.error(exception instanceof Error ? exception.stack : exception, 'Erro interno do servidor');
+    }
+
+    if (body.retryAfterSeconds !== undefined) {
+      void reply.header('Retry-After', String(body.retryAfterSeconds));
     }
 
     void reply.status(statusCode).send(body);
@@ -147,6 +166,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const remainingAttempts = res['remainingAttempts'];
     const lockedUntil = res['lockedUntil'];
     const retryAfterSeconds = res['retryAfterSeconds'];
+    const invalidRows = res['invalidRows'];
 
     return {
       statusCode: status,
@@ -164,6 +184,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
         ...(typeof remainingAttempts === 'number' && { remainingAttempts }),
         ...(typeof lockedUntil === 'string' && { lockedUntil }),
         ...(typeof retryAfterSeconds === 'number' && { retryAfterSeconds }),
+        ...(code === PASSENGER_IMPORT_INVALID_ROWS_CODE &&
+          Array.isArray(invalidRows) && { invalidRows: projectInvalidRows(invalidRows) }),
       },
     };
   }

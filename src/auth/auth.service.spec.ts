@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import { UnauthorizedException, UnprocessableEntityException, type HttpException } from '@nestjs/common';
+import { UnauthorizedException, UnprocessableEntityException, HttpException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -11,6 +11,7 @@ import type { PrismaClient as PrismaClientType } from '../generated/prisma/clien
 import { PrismaService } from '../prisma/prisma.service';
 import { UsersService } from '../users/users.service';
 import { AuthService } from './auth.service';
+import { LoginThrottleService } from './login-throttle.service';
 
 // ── Constants ────────────────────────────────────────────────────
 const USER_ID = 'u1u2u3u4-0000-0000-0000-000000000001';
@@ -94,7 +95,8 @@ function hashOf(token: string): string {
 describe('AuthService', () => {
   let service: AuthService;
   let usersServiceMock: jest.Mocked<Pick<UsersService, 'findByEmailForAuth'>>;
-  let hashingMock: jest.Mocked<Pick<HashingService, 'verify' | 'hash'>>;
+  let hashingMock: jest.Mocked<Pick<HashingService, 'verify' | 'hash' | 'needsRehash'>>;
+  let loginThrottleMock: { registerAttempt: jest.Mock; clear: jest.Mock };
   let jwtServiceMock: jest.Mocked<Pick<JwtService, 'signAsync' | 'verifyAsync'>>;
   let prismaMock: DeepMockProxy<PrismaClientType>;
   let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
@@ -111,6 +113,12 @@ describe('AuthService', () => {
       // Default false: cobre o verify "dummy" de equalização de timing nos caminhos de falha.
       verify: jest.fn().mockResolvedValue(false),
       hash: jest.fn(),
+      needsRehash: jest.fn().mockReturnValue(false),
+    };
+
+    loginThrottleMock = {
+      registerAttempt: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockResolvedValue({ count: 0 }),
     };
 
     auditLogMock = {
@@ -177,6 +185,7 @@ describe('AuthService', () => {
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: AuditLogService, useValue: auditLogMock },
         { provide: EmailSender, useValue: emailSenderMock },
+        { provide: LoginThrottleService, useValue: loginThrottleMock },
       ],
     }).compile();
 
@@ -242,6 +251,59 @@ describe('AuthService', () => {
       await service.login(loginDto);
 
       expect(hashingMock.verify).toHaveBeenCalledWith(FAKE_HASH, 'Senh@123!');
+    });
+
+    it('deve recusar na espera antes de buscar a conta e de conferir a senha', async () => {
+      const throttled = new HttpException('em espera', 429);
+      loginThrottleMock.registerAttempt.mockRejectedValue(throttled);
+
+      await expect(service.login(loginDto)).rejects.toBe(throttled);
+      expect(usersServiceMock.findByEmailForAuth).not.toHaveBeenCalled();
+      expect(hashingMock.verify).not.toHaveBeenCalled();
+    });
+
+    it('deve contar a tentativa e zerar a contagem so no login certo', async () => {
+      arrangeLogin();
+      hashingMock.verify.mockResolvedValueOnce(false);
+
+      await expect(service.login(loginDto)).rejects.toThrow(UnauthorizedException);
+      expect(loginThrottleMock.registerAttempt).toHaveBeenCalledWith(loginDto.email);
+      expect(loginThrottleMock.clear).not.toHaveBeenCalled();
+
+      await service.login(loginDto);
+      expect(loginThrottleMock.clear).toHaveBeenCalledWith(loginDto.email);
+    });
+
+    it('deve refazer o hash antigo condicionando a gravacao ao hash lido', async () => {
+      arrangeLogin();
+      hashingMock.needsRehash.mockReturnValue(true);
+      hashingMock.hash.mockResolvedValue('hash-novo');
+      prismaMock.user.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.login(loginDto);
+
+      expect(prismaMock.user.updateMany).toHaveBeenCalledWith({
+        where: { id: USER_ID, passwordHash: FAKE_HASH },
+        data: { passwordHash: 'hash-novo' },
+      });
+    });
+
+    it('nao deve refazer o hash que ja usa os parametros atuais', async () => {
+      arrangeLogin();
+
+      await service.login(loginDto);
+
+      expect(hashingMock.hash).not.toHaveBeenCalled();
+      expect(prismaMock.user.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('deve concluir o login mesmo quando a gravacao do hash novo falha', async () => {
+      arrangeLogin();
+      hashingMock.needsRehash.mockReturnValue(true);
+      hashingMock.hash.mockResolvedValue('hash-novo');
+      prismaMock.user.updateMany.mockRejectedValue(new Error('banco fora'));
+
+      await expect(service.login(loginDto)).resolves.toMatchObject({ accessToken: FAKE_ACCESS_TOKEN });
     });
 
     it('deve abrir uma sessao nova com o hash SHA-256 do refresh token', async () => {

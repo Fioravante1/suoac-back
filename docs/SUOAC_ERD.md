@@ -183,6 +183,12 @@ erDiagram
     datetime created_at
   }
 
+  LoginThrottle {
+    string key_hash PK
+    int failed_attempts
+    datetime last_failed_at
+  }
+
   AuditLog {
     uuid id PK
     uuid user_id FK nullable
@@ -210,4 +216,5 @@ erDiagram
 - **Payment** → registros individuais de pagamento (suporta parciais).
 - **CongregationEventStatus** → se a congregação finalizou sua lista para o evento.
 - **Invitation** → convite de coordenador ou assistente de congregação. Só o SHA-256 do token é guardado; o estado (pendente, usado, revogado, expirado) deriva de `used_at`, `revoked_at` e `expires_at`.
+- **LoginThrottle** → erros seguidos de senha no login, para a espera crescente por conta. Não se relaciona com User de propósito: a chave é o HMAC do e-mail digitado, com ou sem conta. As linhas vencidas são apagadas de hora em hora.
 - **AuditLog** → registro de ações críticas no sistema. `user_id` é nullable com `ON DELETE SET NULL`; quando necessário, dados do ator são denormalizados em `details.actor`.
