@@ -1,4 +1,10 @@
-import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Logger,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -556,9 +562,14 @@ describe('UsersService', () => {
       // ensureEmailUnique
       prismaMock.user.findUnique.mockResolvedValueOnce(conflict);
 
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
       await expect(service.update(USER_ID, { email: 'outro@example.com' }, buildCaller())).rejects.toThrow(
         ConflictException,
       );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('userId=outro-id'));
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('outro@example.com');
+      warnSpy.mockRestore();
     });
 
     it('deve lancar UnprocessableEntityException quando congregacao nao pertence ao circuito', async () => {

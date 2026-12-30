@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import { UnauthorizedException, UnprocessableEntityException, HttpException } from '@nestjs/common';
+import { Logger, UnauthorizedException, UnprocessableEntityException, HttpException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
@@ -96,7 +96,7 @@ describe('AuthService', () => {
   let service: AuthService;
   let usersServiceMock: jest.Mocked<Pick<UsersService, 'findByEmailForAuth'>>;
   let hashingMock: jest.Mocked<Pick<HashingService, 'verify' | 'hash' | 'needsRehash'>>;
-  let loginThrottleMock: { registerAttempt: jest.Mock; clear: jest.Mock };
+  let loginThrottleMock: { registerAttempt: jest.Mock; clear: jest.Mock; logKeyFor: jest.Mock };
   let jwtServiceMock: jest.Mocked<Pick<JwtService, 'signAsync' | 'verifyAsync'>>;
   let prismaMock: DeepMockProxy<PrismaClientType>;
   let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
@@ -119,6 +119,7 @@ describe('AuthService', () => {
     loginThrottleMock = {
       registerAttempt: jest.fn().mockResolvedValue(undefined),
       clear: jest.fn().mockResolvedValue({ count: 0 }),
+      logKeyFor: jest.fn().mockReturnValue('abc123def456'),
     };
 
     auditLogMock = {
@@ -195,6 +196,20 @@ describe('AuthService', () => {
   // ── login ──────────────────────────────────────────────────────
   describe('login', () => {
     const loginDto = { email: 'joao@example.com', password: 'Senh@123!' };
+
+    it.each([
+      ['pela chave quando não há conta', null, 'chave=abc123def456'],
+      ['pelo id quando a conta está inativa', buildUserForAuth({ isActive: false }), `userId=${USER_ID}`],
+    ])('deve identificar o login recusado %s, sem o e-mail', async (_case, user, expected) => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      usersServiceMock.findByEmailForAuth.mockResolvedValue(user);
+
+      await expect(service.login(loginDto)).rejects.toThrow(UnauthorizedException);
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(expected));
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(loginDto.email);
+      warnSpy.mockRestore();
+    });
 
     function arrangeLogin(): void {
       usersServiceMock.findByEmailForAuth.mockResolvedValue(buildUserForAuth());
