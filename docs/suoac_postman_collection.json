@@ -95,7 +95,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"email\": \"coordenador@suoac.dev\",\n  \"password\": \"Senha@123\",\n  \"rememberMe\": false\n}"
+              "raw": "{\n  \"email\": \"coordenador@suoac.dev\",\n  \"password\": \"{{loginPassword}}\",\n  \"rememberMe\": false\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/login",
@@ -200,7 +200,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"currentPassword\": \"80275@Suoac\",\n  \"newPassword\": \"NovaSenha@123\",\n  \"revokeOtherSessions\": true\n}"
+              "raw": "{\n  \"currentPassword\": \"{{loginPassword}}\",\n  \"newPassword\": \"{{newPassword}}\",\n  \"revokeOtherSessions\": true\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/auth/change-password",
@@ -3261,6 +3261,16 @@
     {
       "key": "baseUrl",
       "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "loginPassword",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "newPassword",
+      "value": "",
       "type": "string"
     },
     {
