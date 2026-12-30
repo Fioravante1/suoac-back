@@ -1,5 +1,10 @@
 import type { PrismaClient } from '../../src/generated/prisma/client';
-import { type SeedContext, defaultPassword, hashPassword } from './common';
+import { type SeedContext, hashPassword } from './common';
+
+// Senhas só do banco descartável desta máquina: `assertLocalDatabase` recusa este seed em qualquer outro servidor.
+// Nunca as use em staging ou produção.
+const LOCAL_CIRCUIT_PASSWORD = 'Local-Circuito-1';
+const LOCAL_FIRST_ACCESS_PASSWORD = 'Local-Provisoria-1';
 
 export async function seedDev(prisma: PrismaClient, context: SeedContext): Promise<void> {
   const { circuit, congregations } = context;
@@ -13,14 +18,14 @@ export async function seedDev(prisma: PrismaClient, context: SeedContext): Promi
   }
 
   // Usuários de circuito: senha conhecida, sem troca obrigatória.
-  // Usuários de congregação: senha padrão (code + @Suoac) + troca obrigatória no primeiro acesso.
+  // Usuários de congregação: senha provisória + troca obrigatória no primeiro acesso.
   const users = [
     {
       email: 'coordenador@suoac.dev',
       name: 'Coordenador de Circuito',
       role: 'CIRCUIT_COORDINATOR' as const,
       congregation: firstCongregation,
-      password: 'Senha@123',
+      password: LOCAL_CIRCUIT_PASSWORD,
       mustChangePassword: false,
     },
     {
@@ -28,7 +33,7 @@ export async function seedDev(prisma: PrismaClient, context: SeedContext): Promi
       name: 'Auxiliar de Circuito',
       role: 'CIRCUIT_ASSISTANT' as const,
       congregation: firstCongregation,
-      password: 'Senha@123',
+      password: LOCAL_CIRCUIT_PASSWORD,
       mustChangePassword: false,
     },
     {
@@ -36,7 +41,7 @@ export async function seedDev(prisma: PrismaClient, context: SeedContext): Promi
       name: 'Coordenador de Congregação',
       role: 'CONGREGATION_COORDINATOR' as const,
       congregation: firstCongregation,
-      password: defaultPassword(firstCongregation.code),
+      password: LOCAL_FIRST_ACCESS_PASSWORD,
       mustChangePassword: true,
     },
     {
@@ -44,7 +49,7 @@ export async function seedDev(prisma: PrismaClient, context: SeedContext): Promi
       name: 'Coordenador de Congregação 2',
       role: 'CONGREGATION_COORDINATOR' as const,
       congregation: secondCongregation,
-      password: defaultPassword(secondCongregation.code),
+      password: LOCAL_FIRST_ACCESS_PASSWORD,
       mustChangePassword: true,
     },
   ];
@@ -71,7 +76,7 @@ export async function seedDev(prisma: PrismaClient, context: SeedContext): Promi
         mustChangePassword: user.mustChangePassword,
       },
     });
-    const hint = user.mustChangePassword ? ` [senha padrão: ${user.password} — troca obrigatória]` : '';
+    const hint = user.mustChangePassword ? ` [senha provisória: ${user.password} — troca obrigatória]` : '';
     console.log(`  User upserted: ${result.name} (${result.email})${hint}`);
   }
 

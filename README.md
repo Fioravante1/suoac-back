@@ -48,6 +48,9 @@ npm run db:migrate    # Cria/aplica migrations no banco local
 npm run db:seed       # Popula com dados iniciais de dev
 ```
 
+As contas locais estão em `prisma/seeds/dev.ts`, com senhas que só valem no banco desta máquina: o seed de
+desenvolvimento recusa qualquer banco fora de `localhost`/`127.0.0.1`.
+
 ### 4. Iniciar a API
 
 ```bash
@@ -235,7 +238,10 @@ build da imagem.
 - `PASSWORD_RESET_MAX_PER_HOUR` — solicitações de recuperação de senha por hora, por e-mail (default: `3`)
 - `CIRCUIT_SIGNUP_MAX_PER_HOUR` — tentativas de autocadastro de circuito por hora, por e-mail (default: `5`)
 
-Fora do Coolify, usadas apenas pelo seed de produção (`npm run db:seed:prod`, em `prisma/seeds/prod.ts`): `ADMIN_EMAIL` e `ADMIN_PASSWORD`, que criam o primeiro coordenador. Sem elas o seed cai em valores de fallback e avisa no console.
+Fora do Coolify, usadas apenas pelos seeds, sem valor reserva (ausentes ou vazias, o seed falha antes de gravar):
+
+- `ADMIN_EMAIL` e `ADMIN_PASSWORD` — produção (`npm run db:seed:prod`). Criam o primeiro coordenador, com troca de senha obrigatória no primeiro acesso. Se a conta já existe, o seed não a altera.
+- `STAGING_SEED_PASSWORD` — staging (`npm run db:seed:staging`). Senha provisória de todas as contas do seed, com troca obrigatória. Rodar de novo **redefine a senha dessas contas e encerra as sessões delas**.
 
 A relação completa de variáveis, com comentários explicando cada uma, está no `.env.example`. Os arquivos por ambiente (`.env`, `.env.test`, `.env.staging`, `.env.production`) são locais e git-ignored: servem para rodar CLI e scripts contra cada banco, e **não** reproduzem os segredos que vivem no Coolify.
 

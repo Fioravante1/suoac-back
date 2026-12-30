@@ -1,8 +1,26 @@
 import { normalizeEmail } from '../../src/common/validators/email.transform';
 import type { PrismaClient } from '../../src/generated/prisma/client';
 import { type SeedContext, hashPassword } from './common';
+import { requireEnv, requirePasswordEnv } from './seed-env';
 
-export async function seedProd(prisma: PrismaClient, context: SeedContext): Promise<void> {
+export interface AdminCredentials {
+  email: string;
+  password: string;
+}
+
+/** `ADMIN_EMAIL` vem do ambiente e pode ter maiúsculas; o banco só aceita minúsculas. */
+export function readAdminCredentials(): AdminCredentials {
+  return {
+    email: normalizeEmail(requireEnv('ADMIN_EMAIL').trim()),
+    password: requirePasswordEnv('ADMIN_PASSWORD'),
+  };
+}
+
+export async function seedProd(
+  prisma: PrismaClient,
+  context: SeedContext,
+  { email, password }: AdminCredentials,
+): Promise<void> {
   const { circuit, congregations } = context;
 
   const firstCongregation = congregations[0];
@@ -11,39 +29,26 @@ export async function seedProd(prisma: PrismaClient, context: SeedContext): Prom
     return;
   }
 
-  const adminEmail = process.env.ADMIN_EMAIL;
-  const adminPassword = process.env.ADMIN_PASSWORD;
-
-  if (!adminEmail) {
-    console.warn('ADMIN_EMAIL not set, using fallback: coordenador@suoac.dev');
-  }
-  if (!adminPassword) {
-    console.warn('ADMIN_PASSWORD not set, using fallback password');
+  // Conta que já existe fica como está. Regravar a senha desfaria a troca feita pela pessoa e devolveria a conta à
+  // senha provisória; regravar o papel devolveria acesso a quem já o perdeu.
+  const existingAdmin = await prisma.user.findUnique({ where: { email }, select: { id: true } });
+  if (existingAdmin) {
+    console.log(`  Admin already exists, left unchanged: ${email}`);
+    return;
   }
 
-  // `ADMIN_EMAIL` vem do ambiente e pode ter maiúsculas; o banco só aceita minúsculas.
-  const email = normalizeEmail(adminEmail ?? 'coordenador@suoac.dev');
-  const passwordHash = await hashPassword(adminPassword ?? 'Senha@123');
-
-  const admin = await prisma.user.upsert({
-    where: { email },
-    update: {
-      name: 'Coordenador de Circuito',
-      passwordHash,
-      role: 'CIRCUIT_COORDINATOR',
-      circuitId: circuit.id,
-      congregationId: firstCongregation.id,
-    },
-    create: {
+  const admin = await prisma.user.create({
+    data: {
       name: 'Coordenador de Circuito',
       email,
-      passwordHash,
+      passwordHash: await hashPassword(password),
       role: 'CIRCUIT_COORDINATOR',
       circuitId: circuit.id,
       congregationId: firstCongregation.id,
+      mustChangePassword: true,
     },
   });
-  console.log(`  Admin upserted: ${admin.name} (${admin.email})`);
+  console.log(`  Admin created: ${admin.name} (${admin.email}), password change required on first access`);
 
   console.log('\nProd seed completed: 1 admin created');
 }
