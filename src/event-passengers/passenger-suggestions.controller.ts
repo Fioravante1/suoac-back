@@ -3,8 +3,9 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { ApiErrors } from '../common/openapi/api-errors.decorator';
 import { PassengerSuggestionsQueryDto } from './dto/passenger-suggestions-query.dto';
-import type { PassengerSuggestionResponse } from './interfaces/passenger-suggestion-response.interface';
+import { PassengerSuggestionResponse } from './interfaces/passenger-suggestion-response.interface';
 import { PassengerSuggestionsService } from './passenger-suggestions.service';
 
 @ApiTags('EventPassengers')
@@ -15,6 +16,10 @@ export class PassengerSuggestionsController {
   @Get('events/:eventId/passenger-suggestions')
   @AnyRole()
   @ApiOperation({ summary: 'Sugerir cadastros anteriores por nome ou RG, com o último evento de cada pessoa' })
+  @ApiErrors({
+    403: 'Outro circuito ou outra congregação.',
+    404: 'Evento ou congregação não encontrados.',
+  })
   async findSuggestions(
     @Param('eventId', ParseUUIDPipe) eventId: string,
     @Query() query: PassengerSuggestionsQueryDto,

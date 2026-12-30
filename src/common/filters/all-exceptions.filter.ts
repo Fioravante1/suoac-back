@@ -2,54 +2,8 @@ import { STATUS_CODES } from 'node:http';
 import { type ArgumentsHost, Catch, type ExceptionFilter, HttpException, Logger } from '@nestjs/common';
 import { Prisma } from '../../generated/prisma/client';
 import { PASSENGER_IMPORT_INVALID_ROWS_CODE } from '../../passenger-imports/passenger-import.constants';
+import type { ErrorResponse } from '../interfaces/error-response.interface';
 import type { FastifyReply } from 'fastify';
-
-interface ErrorResponseBody {
-  statusCode: number;
-  message: string | string[];
-  error: string;
-  /**
-   * Campo do payload que causou o erro, quando o service souber apontá-lo — por
-   * exemplo `circuit.name` no autocadastro (SUC-37), onde conflitos diferentes
-   * respondem `409` e a tela precisa saber em qual campo pintar o erro.
-   *
-   * Opcional de propósito: o formato de erro do projeto continua sendo
-   * `statusCode`/`message`/`error`, e este campo só aparece quando existe.
-   */
-  field?: string;
-  /**
-   * Código de máquina do erro, para o front tratar cada caso sem ler a
-   * mensagem — por exemplo os estados do convite (SUC-36), que respondem com
-   * status próprios e precisam de telas diferentes. Opcional pelo mesmo motivo
-   * de `field`.
-   */
-  code?: string;
-  /**
-   * Contexto do convite expirado (SUC-67): para quem foi enviado, por quem e
-   * quando valeu. A tela do `410` mostra isso, e o erro é a única resposta que
-   * ela recebe.
-   */
-  invitation?: Record<string, unknown>;
-  /**
-   * Todos os campos em conflito, quando houver mais de um. O autocadastro
-   * reporta os conflitos de unicidade de uma vez, para o usuário corrigir tudo
-   * num envio — cada envio consome uma ficha do limite por e-mail.
-   *
-   * `field` segue apontando o primeiro, para quem só sabe ler um.
-   */
-  fields?: { field: string; message: string }[];
-  /** Tentativas de senha atual que restam na janela (SUC-125); acompanha o `401 INVALID_CURRENT_PASSWORD`. */
-  remainingAttempts?: number;
-  /** Fim do bloqueio da troca de senha, em ISO 8601 (SUC-125); acompanha o `429 PASSWORD_CHANGE_LOCKED`. */
-  lockedUntil?: string;
-  /**
-   * Segundos até poder tentar de novo; acompanha o `429 PASSWORD_CHANGE_LOCKED` (SUC-125) e o
-   * `429 LOGIN_THROTTLED` (SUC-177). Sai também no cabeçalho `Retry-After`.
-   */
-  retryAfterSeconds?: number;
-  /** Linhas recusadas da lista de passageiros (SUC-162); acompanha o `422 PASSENGER_IMPORT_INVALID_ROWS`. */
-  invalidRows?: { line: number; status: string }[];
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -102,7 +56,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     void reply.status(statusCode).send(body);
   }
 
-  private resolveException(exception: unknown): { statusCode: number; body: ErrorResponseBody } {
+  private resolveException(exception: unknown): { statusCode: number; body: ErrorResponse } {
     if (exception instanceof HttpException) {
       return this.handleHttpException(exception);
     }
@@ -136,7 +90,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
    */
   private handleClientErrorWithStatus(exception: Error & { statusCode: number }): {
     statusCode: number;
-    body: ErrorResponseBody;
+    body: ErrorResponse;
   } {
     const status = exception.statusCode;
     const message = status === 429 ? TOO_MANY_REQUESTS_MESSAGE : exception.message;
@@ -147,7 +101,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     };
   }
 
-  private handleHttpException(exception: HttpException): { statusCode: number; body: ErrorResponseBody } {
+  private handleHttpException(exception: HttpException): { statusCode: number; body: ErrorResponse } {
     const status = exception.getStatus();
     const response = exception.getResponse();
 
@@ -225,7 +179,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
   private handlePrismaKnownError(exception: Prisma.PrismaClientKnownRequestError): {
     statusCode: number;
-    body: ErrorResponseBody;
+    body: ErrorResponse;
   } {
     switch (exception.code) {
       case 'P2002': {
