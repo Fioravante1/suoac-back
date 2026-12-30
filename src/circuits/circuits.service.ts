@@ -132,37 +132,6 @@ export class CircuitsService {
     return circuit;
   }
 
-  async remove(id: string, user: JwtPayload): Promise<void> {
-    const existing = await this.findOne(id, user);
-
-    // Gravar ANTES do delete — cascade Circuit → User → AuditLog pode destruir o executor
-    try {
-      await this.auditLogService.log('DELETE', 'Circuit', id, user.sub, {
-        oldValues: existing as unknown as Record<string, unknown>,
-        newValues: null,
-        actor: this.toAuditActor(user),
-      });
-    } catch (err: unknown) {
-      this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log');
-    }
-
-    await this.prisma.client.circuit.delete({
-      where: { id },
-    });
-
-    this.logger.warn(`Circuito removido (hard-delete) — id=${id}`);
-  }
-
-  private toAuditActor(user: JwtPayload): Record<string, unknown> {
-    return {
-      userId: user.sub,
-      email: user.email,
-      role: user.role,
-      circuitId: user.circuitId,
-      congregationId: user.congregationId,
-    };
-  }
-
   private toResponse(circuit: CircuitResponse): CircuitResponse {
     return {
       id: circuit.id,

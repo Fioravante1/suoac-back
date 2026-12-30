@@ -39,7 +39,6 @@ describe('CircuitsController', () => {
       getSummary: jest.fn(),
       findOne: jest.fn(),
       update: jest.fn(),
-      remove: jest.fn(),
     } as unknown as jest.Mocked<CircuitsService>;
 
     const module = await Test.createTestingModule({
@@ -118,23 +117,6 @@ describe('CircuitsController', () => {
     });
   });
 
-  // ── remove ────────────────────────────────────────────────────
-  describe('remove', () => {
-    it('deve delegar a remoção ao service', async () => {
-      const user = buildUser();
-      serviceMock.remove.mockResolvedValue(undefined);
-
-      await controller.remove('a1b2c3d4-0000-0000-0000-000000000001', user);
-
-      expect(serviceMock.remove).toHaveBeenCalledWith('a1b2c3d4-0000-0000-0000-000000000001', user);
-    });
-
-    it('deve propagar NotFoundException do service', async () => {
-      serviceMock.remove.mockRejectedValue(new NotFoundException('Circuito não encontrado'));
-
-      await expect(controller.remove('id-inexistente', buildUser())).rejects.toThrow(NotFoundException);
-    });
-  });
   it('delega o resumo com o usuário completo e restringe os papéis', async () => {
     const user = buildUser();
     const summary = { activeCongregationCount: 20, activeCoordinatorCount: 18, pendingInvitationCount: 2 };

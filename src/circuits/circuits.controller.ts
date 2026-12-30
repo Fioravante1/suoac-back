@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch } from '@nestjs/common';
 import { ApiNotFoundResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../auth/decorators/roles.decorator';
 import type { CircuitSummaryResponse } from './interfaces/circuit-summary-response.interface';
@@ -77,11 +77,5 @@ export class CircuitsController {
     @CurrentUser() user: JwtPayload,
   ): Promise<CircuitResponse> {
     return this.circuitsService.update(id, dto, user);
-  }
-
-  @Delete(':id')
-  @HttpCode(HttpStatus.NO_CONTENT)
-  async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<void> {
-    return this.circuitsService.remove(id, user);
   }
 }

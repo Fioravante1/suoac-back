@@ -263,54 +263,6 @@ describe('CircuitsService', () => {
     });
   });
 
-  // ── remove ────────────────────────────────────────────────────
-  describe('remove', () => {
-    it('deve deletar o circuito quando ele existe', async () => {
-      const existing = buildCircuit();
-      const user = buildUser();
-
-      prismaMock.circuit.findUnique.mockResolvedValue(existing);
-      prismaMock.circuit.delete.mockResolvedValue(existing);
-
-      await service.remove(existing.id, user);
-
-      expect(auditLogService.log).toHaveBeenCalledWith(
-        'DELETE',
-        'Circuit',
-        existing.id,
-        user.sub,
-        expect.objectContaining({ oldValues: expect.any(Object), newValues: null }),
-      );
-      expect(prismaMock.circuit.delete).toHaveBeenCalledWith({
-        where: { id: existing.id },
-      });
-    });
-
-    it('deve gravar audit log ANTES do delete', async () => {
-      const existing = buildCircuit();
-      const callOrder: string[] = [];
-
-      prismaMock.circuit.findUnique.mockResolvedValue(existing);
-      auditLogService.log.mockImplementation(() => {
-        callOrder.push('audit');
-        return Promise.resolve();
-      });
-      prismaMock.circuit.delete.mockImplementation((() => {
-        callOrder.push('delete');
-        return Promise.resolve(existing);
-      }) as never);
-
-      await service.remove(existing.id, buildUser());
-
-      expect(callOrder).toEqual(['audit', 'delete']);
-    });
-
-    it('deve lançar NotFoundException quando o circuito não existe', async () => {
-      prismaMock.circuit.findUnique.mockResolvedValue(null);
-
-      await expect(service.remove('id-inexistente', buildUser())).rejects.toThrow(NotFoundException);
-    });
-  });
   describe('getSummary', () => {
     it('conta ativos e somente convites não usados, revogados, recusados ou expirados', async () => {
       const now = new Date('2026-11-27T12:00:00Z');
