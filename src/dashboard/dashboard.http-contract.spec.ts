@@ -54,7 +54,7 @@ describe('GET /events/:eventId/overview — contrato HTTP', () => {
     prismaMock.$transaction.mockImplementation((callback: unknown) =>
       (callback as (tx: unknown) => Promise<unknown>)(prismaMock),
     );
-    prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
+    prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
     prismaMock.event.findUnique.mockResolvedValue({
       circuitId: CIRCUIT_ID,
       status: 'OPEN',
@@ -167,7 +167,7 @@ describe('GET /events/:eventId/dashboard — contrato HTTP', () => {
 
   beforeEach(() => {
     mockReset(prismaMock);
-    prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
+    prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
     prismaMock.event.findUnique.mockResolvedValue({
       id: EVENT_ID,
       title: 'Assembleia de Circuito',

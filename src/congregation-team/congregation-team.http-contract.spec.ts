@@ -54,7 +54,7 @@ describe('GET /congregations/:congregationId/team/members — contrato HTTP', ()
 
   beforeEach(() => {
     mockReset(prismaMock);
-    prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
+    prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
     prismaMock.congregation.findUnique.mockResolvedValue({
       id: CONGREGATION_ID,
       name: 'Jardim Paulista',

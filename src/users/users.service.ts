@@ -219,7 +219,8 @@ export class UsersService {
       }
 
       const congregationChanged = dto.congregationId !== undefined && dto.congregationId !== current.congregationId;
-      const shouldRevokeSessions = isPasswordReset || congregationChanged;
+      const roleChanged = dto.role !== undefined && dto.role !== current.role;
+      const shouldRevokeSessions = isPasswordReset || roleChanged || congregationChanged;
 
       const saved = await tx.user.update({
         where: { id },
@@ -230,8 +231,8 @@ export class UsersService {
           ...(passwordHash !== undefined && { passwordHash }),
           ...(dto.role !== undefined && { role: dto.role }),
           ...(dto.congregationId !== undefined && { congregationId: dto.congregationId }),
-          // Reset de senha por admin ou troca de congregação invalida sessões ativas
-          // (evita tokens com flag ou `congregationIds` desatualizados).
+          // Reset de senha por admin, papel novo ou troca de congregação invalida sessões ativas
+          // (evita tokens com flag, papel ou `congregationIds` desatualizados).
           ...(isPasswordReset && { mustChangePassword: true }),
           ...(shouldRevokeSessions && { sessionVersion: { increment: 1 } }),
         },
@@ -271,7 +272,11 @@ export class UsersService {
 
     const { existing, updated } = await this.prisma.client.$transaction(async (tx) => {
       const current = await this.lockManageableUser(tx, id, caller);
-      const saved = await tx.user.update({ where: { id }, data: { isActive: false } });
+      const saved = await tx.user.update({
+        where: { id },
+        data: { isActive: false, sessionVersion: { increment: 1 } },
+      });
+      await tx.session.deleteMany({ where: { userId: id } });
 
       return { existing: current, updated: saved };
     });

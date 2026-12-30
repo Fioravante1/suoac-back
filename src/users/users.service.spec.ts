@@ -496,6 +496,35 @@ describe('UsersService', () => {
       expect(prismaMock.passwordChangeAttempt.deleteMany).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['o papel', { role: 'CIRCUIT_ASSISTANT' as const }],
+      ['a congregação', { congregationId: 'c2c2c2c2-0000-0000-0000-000000000002' }],
+    ])('deve encerrar as sessões da conta quando muda %s', async (_field, dto) => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw());
+      prismaMock.congregation.findUnique.mockResolvedValue(buildCongregation());
+      prismaMock.user.update.mockResolvedValue(buildUserRaw(dto));
+
+      await service.update(USER_ID, dto, buildCaller());
+
+      expect(prismaMock.user.update).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        data: { ...dto, sessionVersion: { increment: 1 } },
+      });
+      expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
+    });
+
+    it('deve manter as sessões quando o papel e a congregação enviados são os atuais', async () => {
+      const dto = { role: 'CIRCUIT_COORDINATOR' as const, congregationId: CONGREGATION_ID };
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw());
+      prismaMock.congregation.findUnique.mockResolvedValue(buildCongregation());
+      prismaMock.user.update.mockResolvedValue(buildUserRaw());
+
+      await service.update(USER_ID, dto, buildCaller());
+
+      expect(prismaMock.user.update).toHaveBeenCalledWith({ where: { id: USER_ID }, data: dto });
+      expect(prismaMock.session.deleteMany).not.toHaveBeenCalled();
+    });
+
     it('deve validar congregacao ao atualizar congregationId', async () => {
       const existing = buildUserRaw();
       const newCongId = 'c2c2c2c2-0000-0000-0000-000000000002';
@@ -573,8 +602,9 @@ describe('UsersService', () => {
 
       expect(prismaMock.user.update).toHaveBeenCalledWith({
         where: { id: USER_ID },
-        data: { isActive: false },
+        data: { isActive: false, sessionVersion: { increment: 1 } },
       });
+      expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
     });
 
     it('deve lancar NotFoundException quando usuario nao existe', async () => {

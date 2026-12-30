@@ -76,7 +76,7 @@ describe('Passageiros por congregação — contrato HTTP', () => {
 
   beforeEach(() => {
     mockReset(prismaMock);
-    prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
+    prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
     prismaMock.auditLog.create.mockResolvedValue({} as never);
   });
 

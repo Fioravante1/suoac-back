@@ -145,10 +145,10 @@ model User {
   /// dependente de formatação.
   phone              String?   @db.VarChar(20)
   passwordHash       String?   @map("password_hash") @db.VarChar(255)
-  /// Versao da sessao. Toda redefinicao ou troca de senha incrementa, e o
-  /// JwtAuthGuard recusa access tokens emitidos com versao anterior — e o que
-  /// mata o token roubado no instante da redefinicao, sem esperar os 15 minutos
-  /// de expiracao natural.
+  /// Versao da sessao. Redefinicao ou troca de senha, mudanca de papel ou de
+  /// congregacao e desativacao incrementam, e o JwtAuthGuard recusa access tokens
+  /// emitidos com versao anterior — e o que encerra o acesso no instante da mudanca,
+  /// sem esperar os 15 minutos de expiracao natural.
   sessionVersion     Int       @default(0) @map("session_version")
   role               UserRole
   isActive           Boolean   @default(true) @map("is_active")

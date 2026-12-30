@@ -81,7 +81,7 @@ describe('POST /events/:eventId/passenger-imports — contrato HTTP', () => {
     prismaMock.$transaction.mockImplementation((callback: unknown) =>
       (callback as (tx: unknown) => Promise<unknown>)(prismaMock),
     );
-    prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
+    prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
     mockEvent();
     prismaMock.congregation.findFirst.mockResolvedValue({ circuitId: CIRCUIT_ID } as never);
     prismaMock.congregation.findMany.mockResolvedValue([{ id: CONGREGATION_ID }] as never);

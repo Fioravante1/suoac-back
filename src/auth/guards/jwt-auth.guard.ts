@@ -58,16 +58,17 @@ export class JwtAuthGuard implements CanActivate {
   }
 
   /**
-   * Recusa o token emitido antes da última redefinição ou troca de senha.
+   * Recusa o token de conta desativada e o emitido antes da última mudança de
+   * senha, papel ou vínculo, que são os dados que ele carrega.
    *
-   * Custa uma consulta por request autenticado, e é esse o preço de invalidar
-   * um access token roubado no instante da redefinição — sem ela, ele seguiria
-   * aceito até expirar naturalmente, até 15 minutos depois.
+   * Custa uma consulta por request autenticado, e é esse o preço de encerrar o
+   * acesso no instante da mudança — sem ela, o token seguiria aceito até expirar
+   * naturalmente, até 15 minutos depois.
    */
   private async assertSessionIsCurrent(payload: JwtPayload): Promise<void> {
     const user = await this.prisma.client.user.findUnique({
       where: { id: payload.sub },
-      select: { sessionVersion: true },
+      select: { isActive: true, sessionVersion: true },
     });
 
     if (!user) {
@@ -75,8 +76,8 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     // Ausência vale 0: tokens emitidos antes do campo existir continuam válidos
-    // enquanto o usuário não trocar de senha.
-    if ((payload.sessionVersion ?? 0) < user.sessionVersion) {
+    // enquanto a versão do usuário não subir.
+    if (!user.isActive || (payload.sessionVersion ?? 0) < user.sessionVersion) {
       throw new UnauthorizedException('Sessao encerrada. Entre novamente.');
     }
   }
