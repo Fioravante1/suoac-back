@@ -406,7 +406,7 @@ npm run test:e2e
 npm run test:e2e -- test/password-reset.e2e-spec.ts
 ```
 
-No CI, a suíte roda no job `E2E Tests` (`.github/workflows/ci.yml`), em paralelo com `Quality Gate`, usando um service container `postgres:16-alpine` (`CI_E2E_EXTERNAL_DB=1`).
+No CI, a suíte roda no job `E2E Tests` (`.github/workflows/ci.yml`), em paralelo com `Quality Gate`, com o mesmo contêiner de `docker-compose.test.yml` usado localmente. A imagem do PostgreSQL vem de `scripts/pull-postgres.sh`, que tenta o ECR público e depois o Docker Hub, porque os dois limitam downloads anônimos.
 
 ### Configurações de Editor
 Para manter consistência de estilo de código:
