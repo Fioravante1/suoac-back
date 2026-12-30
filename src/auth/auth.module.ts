@@ -13,6 +13,6 @@ import { PasswordResetService } from './password-reset.service';
   imports: [UsersModule, HashingModule, EmailModule, JwtModule.register({})],
   controllers: [AuthController],
   providers: [AuthService, LoginThrottleService, PasswordResetService, CircuitSignupService],
-  exports: [AuthService, JwtModule],
+  exports: [AuthService, LoginThrottleService, JwtModule],
 })
 export class AuthModule {}

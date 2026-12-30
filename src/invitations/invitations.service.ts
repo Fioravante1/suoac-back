@@ -12,6 +12,7 @@ import { AuditLogService } from '../audit-log/audit-log.service';
 import { AuthService } from '../auth/auth.service';
 import type { AuthResponse } from '../auth/interfaces/auth-response.interface';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
+import { LoginThrottleService } from '../auth/login-throttle.service';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import { EmailSender } from '../common/email/email-sender';
 import type { EmailMessage } from '../common/email/interfaces/email-message.interface';
@@ -85,6 +86,7 @@ export class InvitationsService {
     private readonly emailSender: EmailSender,
     private readonly auditLogService: AuditLogService,
     private readonly authService: AuthService,
+    private readonly loginThrottle: LoginThrottleService,
     config: ConfigService,
   ) {
     const frontendUrl = config.get<string>('FRONTEND_URL');
@@ -766,7 +768,10 @@ export class InvitationsService {
     }
 
     // Impede account takeover em endpoint público: quem aceita o convite precisa comprovar
-    // que é dono da conta existente informando a senha atual.
+    // que é dono da conta existente informando a senha atual. A contagem é a mesma do login:
+    // senão, esta rota daria novas tentativas contra a mesma senha.
+    await this.loginThrottle.registerAttempt(invitation.email);
+
     const passwordMatches =
       existingUser.passwordHash !== null && (await this.hashingService.verify(existingUser.passwordHash, dto.password));
     if (!passwordMatches) {
@@ -775,6 +780,8 @@ export class InvitationsService {
       );
       throw invitationExistingAccountPasswordInvalid();
     }
+
+    await this.loginThrottle.clear(invitation.email);
 
     const linkId = await this.linkExistingUserInTransaction(invitation, existingUser);
 

@@ -1,10 +1,18 @@
 import * as crypto from 'crypto';
-import { ForbiddenException, GoneException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  GoneException,
+  HttpException,
+  HttpStatus,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import { AuditLogService } from '../audit-log/audit-log.service';
 import { AuthService } from '../auth/auth.service';
+import { LoginThrottleService } from '../auth/login-throttle.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { EmailSender } from '../common/email/email-sender';
 import { HashingService } from '../common/hashing/hashing.service';
@@ -126,6 +134,7 @@ describe('InvitationsService', () => {
   let hashingMock: jest.Mocked<Pick<HashingService, 'hash' | 'verify'>>;
   let emailSenderMock: jest.Mocked<Pick<EmailSender, 'send'>>;
   let authServiceMock: jest.Mocked<Pick<AuthService, 'issueSession'>>;
+  let loginThrottleMock: { registerAttempt: jest.Mock; clear: jest.Mock };
   let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
 
   beforeEach(async () => {
@@ -138,6 +147,10 @@ describe('InvitationsService', () => {
     authServiceMock = {
       issueSession: jest.fn().mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh', user: {} }),
     };
+    loginThrottleMock = {
+      registerAttempt: jest.fn().mockResolvedValue(undefined),
+      clear: jest.fn().mockResolvedValue({ count: 1 }),
+    };
     auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
 
     const module = await Test.createTestingModule({
@@ -147,6 +160,7 @@ describe('InvitationsService', () => {
         { provide: HashingService, useValue: hashingMock },
         { provide: EmailSender, useValue: emailSenderMock },
         { provide: AuthService, useValue: authServiceMock },
+        { provide: LoginThrottleService, useValue: loginThrottleMock },
         { provide: AuditLogService, useValue: auditLogMock },
         { provide: ConfigService, useValue: { get: jest.fn().mockReturnValue(FRONTEND_URL) } },
       ],
@@ -1230,6 +1244,54 @@ describe('InvitationsService', () => {
 
       expect(errorCodeOf(err)).toBe(INVITATION_ERROR_CODE.EXISTING_ACCOUNT_PASSWORD_INVALID);
       expect(prismaMock.userCongregation.create).not.toHaveBeenCalled();
+    });
+
+    it('deve contar a tentativa antes de conferir a senha e zerar a contagem quando ela confere', async () => {
+      const callOrder: string[] = [];
+      prismaMock.user.findUnique.mockResolvedValue(existingUser as never);
+      loginThrottleMock.registerAttempt.mockImplementation(() => callOrder.push('registerAttempt'));
+      loginThrottleMock.clear.mockImplementation(() => callOrder.push('clear'));
+      hashingMock.verify.mockImplementation(() => {
+        callOrder.push('verify');
+        return Promise.resolve(true);
+      });
+
+      await service.accept(EXISTING_TOKEN, existingAcceptDto);
+
+      const { email } = buildInvitation();
+      expect(loginThrottleMock.registerAttempt).toHaveBeenCalledWith(email);
+      expect(loginThrottleMock.clear).toHaveBeenCalledWith(email);
+      expect(callOrder).toEqual(['registerAttempt', 'verify', 'clear']);
+    });
+
+    it('deve manter a contagem quando a senha atual não confere', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(existingUser as never);
+      hashingMock.verify.mockResolvedValue(false);
+
+      await captureError(service.accept(EXISTING_TOKEN, existingAcceptDto));
+
+      expect(loginThrottleMock.registerAttempt).toHaveBeenCalledTimes(1);
+      expect(loginThrottleMock.clear).not.toHaveBeenCalled();
+    });
+
+    it('não deve conferir a senha nem vincular durante a espera', async () => {
+      const throttled = new HttpException({ code: 'LOGIN_THROTTLED' }, HttpStatus.TOO_MANY_REQUESTS);
+      prismaMock.user.findUnique.mockResolvedValue(existingUser as never);
+      hashingMock.verify.mockResolvedValue(true);
+      loginThrottleMock.registerAttempt.mockRejectedValue(throttled);
+
+      await expect(service.accept(EXISTING_TOKEN, existingAcceptDto)).rejects.toBe(throttled);
+
+      expect(hashingMock.verify).not.toHaveBeenCalled();
+      expect(prismaMock.userCongregation.create).not.toHaveBeenCalled();
+    });
+
+    it('não deve contar tentativa de quem ainda não tem conta', async () => {
+      prismaMock.user.create.mockResolvedValue({ ...existingUser, congregationId: CONGREGATION_ID } as never);
+
+      await service.accept(EXISTING_TOKEN, existingAcceptDto);
+
+      expect(loginThrottleMock.registerAttempt).not.toHaveBeenCalled();
     });
 
     it('deve lançar 409 quando o usuário existente tem papel diferente do convite (previne escalonamento)', async () => {

@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { LOGIN_THROTTLE } from '../src/auth/login-throttle.constants';
 import { LoginThrottleService } from '../src/auth/login-throttle.service';
@@ -13,6 +14,7 @@ const WRONG_PASSWORD = 'SenhaErrada@999';
 const ACTIVE_EMAIL = 'ativo@suoac.test';
 const OTHER_EMAIL = 'outra@suoac.test';
 const DISABLED_EMAIL = 'desativado@suoac.test';
+const INVITED_EMAIL = 'convidada@suoac.test';
 const UNKNOWN_EMAIL = 'sem-conta@suoac.test';
 const START = new Date('2026-12-30T15:00:00.000Z');
 const FAILURES_UNTIL_WAIT = LOGIN_THROTTLE.WAIT_SECONDS_BY_FAILURE.findIndex((seconds) => seconds > 0) + 1;
@@ -254,6 +256,55 @@ describe('Espera crescente por conta no login (e2e)', () => {
 
     expect(reset.statusCode).toBe(204);
     expect((await login(ACTIVE_EMAIL, newPassword)).statusCode).toBe(200);
+  });
+
+  it('deve somar os erros do aceite de convite aos do login e recusar os dois durante a espera', async () => {
+    const { circuitId, id: createdById } = await ctx.prisma.user.findUniqueOrThrow({ where: { email: ACTIVE_EMAIL } });
+    const current = await ctx.prisma.congregation.create({ data: { code: 'CONG-A', name: 'Centro', circuitId } });
+    const invited = await ctx.prisma.congregation.create({ data: { code: 'CONG-B', name: 'Cambuí', circuitId } });
+    const role = UserRole.CONGREGATION_COORDINATOR;
+    await createTestUser(ctx.prisma, ctx.hashing, {
+      circuitId,
+      congregationId: current.id,
+      email: INVITED_EMAIL,
+      password: PASSWORD,
+      role,
+    });
+    const token = 'a'.repeat(64);
+    await ctx.prisma.invitation.create({
+      data: {
+        name: 'Ana Souza',
+        email: INVITED_EMAIL,
+        phone: '19998123344',
+        role,
+        tokenHash: crypto.createHash('sha256').update(token).digest('hex'),
+        expiresAt: new Date(START.getTime() + 24 * 60 * 60 * 1000),
+        circuitId,
+        congregationId: invited.id,
+        createdById,
+      },
+    });
+    const accept = (password: string): Promise<InjectResponse> =>
+      ctx.app.inject({
+        method: 'POST',
+        url: `/invitations/${token}/acceptances`,
+        payload: { name: 'Ana Souza', phone: '19998123344', password },
+      });
+
+    await fail(INVITED_EMAIL, FAILURES_UNTIL_WAIT - 1);
+    const lastFailure = await accept(WRONG_PASSWORD);
+    const throttledAccept = await accept(PASSWORD);
+    const throttledLogin = await login(INVITED_EMAIL, PASSWORD);
+
+    expect(lastFailure.statusCode).toBe(401);
+    expect(throttledAccept.statusCode).toBe(429);
+    expect(throttledAccept.json()).toMatchObject({ code: 'LOGIN_THROTTLED', retryAfterSeconds: 15 });
+    expect(throttledAccept.headers['retry-after']).toBe('15');
+    expect(throttledLogin.statusCode).toBe(429);
+
+    advance(15);
+    expect((await accept(PASSWORD)).statusCode).toBe(201);
+    expect(await ctx.prisma.loginThrottle.count()).toBe(0);
   });
 
   it('deve refazer o hash antigo no login certo sem derrubar as sessões abertas', async () => {
