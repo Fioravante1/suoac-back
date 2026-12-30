@@ -181,6 +181,7 @@ API:
 | Quando roda | No primeiro start do container novo, antes de a API escutar e enquanto o antigo ainda serve |
 | Se falhar | O processo sai, o healthcheck não passa e o Coolify mantém a versão anterior no ar |
 | Reinício | O reinício do mesmo container (crash, reboot da VPS) **pula** a migration: o script grava uma marca no disco do container depois de aplicar |
+| Usuário | O container roda como `node`, sem root. A marca fica em `/app/.state`, a única pasta de `/app` em que ele escreve |
 | Conexão | `DIRECT_URL` (conexão direta do Neon), resolvida pelo `prisma.config.ts` — nunca o pooler |
 | Comando | `migrate deploy`: aplica o que está pendente, sem criar migration e sem shadow database |
 | Idempotência | Deploy sem migration pendente responde "No pending migrations to apply" e segue |
@@ -206,6 +207,13 @@ ninguém é avisado:
 `statement_timeout` não é definido de propósito — mataria no meio uma migration legitimamente longa
 (índice grande, backfill). O `lock_timeout` vale apenas para o CLI do Prisma; a aplicação em runtime monta
 a própria conexão e não é afetada.
+
+### Conteúdo da imagem
+
+A imagem final leva só o que a execução usa: `dist/`, as dependências de `dependencies`, o schema, as migrations,
+o `prisma.config.ts` e o entrypoint. O `prisma` e o `dotenv` ficam em `dependencies` porque a migration roda dentro
+do container. Seeds, testes, scripts e ferramentas de desenvolvimento ficam fora: **o seed roda da máquina de quem
+opera** (`npm run db:seed:*`), nunca do container.
 
 ### Workflow de branches
 
