@@ -84,3 +84,15 @@ jobs:
           CI_E2E_EXTERNAL_DB: '1'
           DATABASE_URL: postgresql://suoac:suoac_test@127.0.0.1:5433/suoac_test
         run: npm run test:e2e
+
+  image:
+    name: Docker Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and test image
+        run: npm run test:image

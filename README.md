@@ -48,6 +48,9 @@ npm run db:migrate    # Cria/aplica migrations no banco local
 npm run db:seed       # Popula com dados iniciais de dev
 ```
 
+As contas locais estão em `prisma/seeds/dev.ts`, com senhas que só valem no banco desta máquina: o seed de
+desenvolvimento recusa qualquer banco fora de `localhost`/`127.0.0.1`.
+
 ### 4. Iniciar a API
 
 ```bash
@@ -178,6 +181,7 @@ API:
 | Quando roda | No primeiro start do container novo, antes de a API escutar e enquanto o antigo ainda serve |
 | Se falhar | O processo sai, o healthcheck não passa e o Coolify mantém a versão anterior no ar |
 | Reinício | O reinício do mesmo container (crash, reboot da VPS) **pula** a migration: o script grava uma marca no disco do container depois de aplicar |
+| Usuário | O container roda como `node`, sem root. A marca fica em `/app/.state`, a única pasta de `/app` em que ele escreve |
 | Conexão | `DIRECT_URL` (conexão direta do Neon), resolvida pelo `prisma.config.ts` — nunca o pooler |
 | Comando | `migrate deploy`: aplica o que está pendente, sem criar migration e sem shadow database |
 | Idempotência | Deploy sem migration pendente responde "No pending migrations to apply" e segue |
@@ -203,6 +207,16 @@ ninguém é avisado:
 `statement_timeout` não é definido de propósito — mataria no meio uma migration legitimamente longa
 (índice grande, backfill). O `lock_timeout` vale apenas para o CLI do Prisma; a aplicação em runtime monta
 a própria conexão e não é afetada.
+
+### Conteúdo da imagem
+
+A imagem final leva só o que a execução usa: `dist/`, as dependências de `dependencies`, o schema, as migrations,
+o `prisma.config.ts` e o entrypoint. O `prisma` e o `dotenv` ficam em `dependencies` porque a migration roda dentro
+do container. Seeds, testes, scripts e ferramentas de desenvolvimento ficam fora: **o seed roda da máquina de quem
+opera** (`npm run db:seed:*`), nunca do container.
+
+`npm run test:image` constrói a imagem e confere, com um banco vazio e descartável, o usuário sem root, as
+migrations e as rotas `/health` e `/ready`. O CI roda o mesmo comando em todo PR.
 
 ### Workflow de branches
 
@@ -235,11 +249,22 @@ build da imagem.
 - `PASSWORD_RESET_MAX_PER_HOUR` — solicitações de recuperação de senha por hora, por e-mail (default: `3`)
 - `CIRCUIT_SIGNUP_MAX_PER_HOUR` — tentativas de autocadastro de circuito por hora, por e-mail (default: `5`)
 
-Fora do Coolify, usadas apenas pelo seed de produção (`npm run db:seed:prod`, em `prisma/seeds/prod.ts`): `ADMIN_EMAIL` e `ADMIN_PASSWORD`, que criam o primeiro coordenador. Sem elas o seed cai em valores de fallback e avisa no console.
+Fora do Coolify, usadas apenas pelos seeds, sem valor reserva (ausentes ou vazias, o seed falha antes de gravar):
+
+- `ADMIN_EMAIL` e `ADMIN_PASSWORD` — produção (`npm run db:seed:prod`). Criam o primeiro coordenador, com troca de senha obrigatória no primeiro acesso. Se a conta já existe, o seed não a altera.
+- `STAGING_SEED_PASSWORD` — staging (`npm run db:seed:staging`). Senha provisória de todas as contas do seed, com troca obrigatória. Rodar de novo **redefine a senha dessas contas e encerra as sessões delas**. O `scripts/create-staging-test-users.ts` usa a mesma variável.
 
 A relação completa de variáveis, com comentários explicando cada uma, está no `.env.example`. Os arquivos por ambiente (`.env`, `.env.test`, `.env.staging`, `.env.production`) são locais e git-ignored: servem para rodar CLI e scripts contra cada banco, e **não** reproduzem os segredos que vivem no Coolify.
 
 O healthcheck de cada app é configurado no Coolify: `GET /health` em `127.0.0.1:8080`. O host precisa ser `127.0.0.1`, não `localhost`: o `wget` da imagem Alpine resolve `localhost` para `::1`, e a API escuta só em IPv4 (`0.0.0.0`).
+
+| Rota pública | Responde | Uso |
+|--------------|----------|-----|
+| `GET /health` | `200` enquanto o processo está no ar, sem tocar no banco | Healthcheck do container |
+| `GET /ready` | `200` com o banco acessível; `503` sem ele ou se ele não responder em 2 s, sem detalhe do erro | Monitoramento externo e conferência depois do deploy |
+
+**Não aponte o healthcheck do container para `/ready`.** Uma queda do banco marcaria a API como doente e a
+reiniciaria à toa, sem trazer o banco de volta.
 
 ## 📖 Documentação da API (Swagger)
 

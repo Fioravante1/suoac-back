@@ -60,6 +60,15 @@ Outras regras:
   VPS) pula a migration. Sem a marca, depois de um deploy que falhou numa migration, o banco fica com
   ela registrada como falha, o `migrate deploy` recusa com P3009 e o container que está no ar não volta
   de um reinício. Um deploy sempre cria container novo, sem a marca.
+- **O container roda como `node`, sem root.** A marca fica em `/app/.state`, a única pasta de `/app` em que
+  esse usuário escreve, criada no `Dockerfile`. Não faça o entrypoint nem a API gravar em outro lugar de
+  `/app`, não volte para root para resolver permissão e não mova a marca para `/tmp`, que pode ser apagado
+  no reinício.
+- **A imagem leva só o que a execução usa.** O `prisma` e o `dotenv` ficam em `dependencies` porque a
+  migration roda no container; movê-los para `devDependencies` quebra o deploy. Ferramenta nova de build,
+  teste ou seed vai em `devDependencies` e não é copiada para o estágio final.
+- **Mudou `Dockerfile`, `.dockerignore`, entrypoint ou `dependencies`, rode `npm run test:image`.** Ele constrói a
+  imagem e confere usuário, migrations, `/health` e `/ready`. Os outros testes não passam pela imagem.
 - **Migration nunca entra no código da aplicação** (`main.ts`, `onModuleInit`): ali ela rodaria a cada
   boot, com o problema acima.
 - **Não use o pre-deployment command do Coolify para migration.** Ele roda com `docker exec` no container
@@ -102,6 +111,40 @@ limite por statement.
   - **Dev:** `npm run db:seed`
   - **Staging:** `npm run db:seed:staging` (pede confirmação)
   - **Prod:** `npm run db:seed:prod` (pede confirmação dupla)
+- O seed roda da máquina de quem opera, nunca do container: a imagem não leva os arquivos dele.
+
+#### Senhas no seed e nos scripts
+
+O repositório é público: o que está escrito aqui é conhecido por qualquer pessoa, para sempre.
+
+**Fazer**
+
+- Ler a senha de staging e produção com `requirePasswordEnv` (`prisma/seeds/seed-env.ts`), que falha com
+  mensagem clara se a variável faltar, estiver vazia ou não seguir a política de senha.
+- Validar **todas** as variáveis em `prepareEnvironmentSeed` (`prisma/seeds/run-seed.ts`), antes do
+  `seedCommon`, que já grava. Seed que falha no meio deixa o banco pela metade.
+- Criar conta de ambiente real com `mustChangePassword: true`.
+- Em produção, deixar como está a conta que já existe. Regravar a senha desfaria a troca feita pela pessoa.
+- Deixar o arquivo local com credenciais (`staging-*.txt`) com permissão `600`. Seed e script não gravam
+  credencial em arquivo.
+
+**Não fazer**
+
+- Não escrever senha, valor reserva (`?? '...'`) nem fórmula (código da congregação, nome, data). Fórmula no
+  código é senha publicada.
+- Não registrar a senha no console em staging ou produção, nem repeti-la na mensagem de erro.
+- Não remover `assertLocalDatabase` do seed de desenvolvimento. Ele é o único com senha escrita no código, e
+  só pode ter porque recusa qualquer banco que não seja desta máquina.
+
+```ts
+// Errado: a falta da variável vira uma senha que todos conhecem
+const password = process.env.ADMIN_PASSWORD ?? 'valor-reserva';
+
+// Correto: sem a variável, o seed para antes de gravar
+const password = requirePasswordEnv('ADMIN_PASSWORD');
+```
+
+A regra geral, que vale para os dois repositórios, está em `compartilhado/segredos.md`.
 
 ### Scripts de Banco de Dados (`scripts/db.sh`)
 Todas as operações de banco são centralizadas em `scripts/db.sh`, com aliases no `package.json`:

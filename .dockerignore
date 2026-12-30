@@ -1,13 +1,46 @@
+# Só entra no contexto o que o build usa. O estágio final do Dockerfile ainda escolhe, arquivo a arquivo, o que
+# vai para a imagem; esta lista evita que segredo local chegue a qualquer camada.
+
+# Segredos e credenciais locais
+**/.env
+**/.env.*
+**/staging-*.txt
+**/*.pem
+**/*.key
+
+# Gerados no próprio build
 node_modules
 dist
 src/generated
+coverage
+*.tsbuildinfo
+
+# Git, editores e ferramentas
 .git
 .gitignore
-.env
-.env.*
-!.env.example
-docs
-coverage
-*.md
+.github
 .vscode
 .idea
+.claude
+.agents
+.antigravitycli
+.cursorrules
+.dockerignore
+Dockerfile
+docker-compose*.yml
+
+# Documentação e arquivos locais
+docs
+IMPLEMENTACAO_FRONT_DOC
+*.md
+*.log
+*.pdf
+pgdata
+
+# Testes, seeds e scripts: rodam fora da imagem
+test
+**/*.spec.ts
+prisma/seed.ts
+prisma/seeds
+scripts/*
+!scripts/docker-entrypoint.sh

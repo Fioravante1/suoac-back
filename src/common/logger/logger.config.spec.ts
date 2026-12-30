@@ -33,6 +33,11 @@ describe('isHealthcheckRequest', () => {
     expect(isHealthcheckRequest({ url: '/health' })).toBe(true);
   });
 
+  it('deve reconhecer a verificação de prontidão', () => {
+    expect(isHealthcheckRequest({ url: '/', originalUrl: '/ready' })).toBe(true);
+    expect(isHealthcheckRequest({ url: '/', originalUrl: '/ready/details' })).toBe(false);
+  });
+
   it('não deve ignorar outras rotas', () => {
     expect(isHealthcheckRequest({ url: '/', originalUrl: '/auth/login' })).toBe(false);
     expect(isHealthcheckRequest({ url: '/', originalUrl: '/' })).toBe(false);
