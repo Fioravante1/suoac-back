@@ -14,6 +14,7 @@ import { UsersService } from './users.service';
 const CIRCUIT_ID = 'a1b2c3d4-0000-0000-0000-000000000001';
 const CONGREGATION_ID = 'b1b2b3b4-0000-0000-0000-000000000001';
 const USER_ID = 'u1u2u3u4-0000-0000-0000-000000000001';
+const CALLER_ID = 'c1c2c3c4-0000-0000-0000-000000000009';
 const FAKE_HASH = '$argon2id$v=19$m=65536,t=3,p=1$fakesalt$fakehash';
 
 // ── Helpers ──────────────────────────────────────────────────────
@@ -131,7 +132,7 @@ function buildUserResponse(overrides: Partial<UserResponse> = {}): UserResponse 
 
 function buildCaller(overrides: Partial<JwtPayload> = {}): JwtPayload {
   return {
-    sub: overrides.sub ?? USER_ID,
+    sub: overrides.sub ?? CALLER_ID,
     email: overrides.email ?? 'coordenador@example.com',
     role: overrides.role ?? 'CIRCUIT_COORDINATOR',
     circuitId: overrides.circuitId ?? CIRCUIT_ID,
@@ -148,7 +149,7 @@ describe('UsersService', () => {
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
-    prismaMock.$transaction.mockImplementation((operations: unknown) => Promise.all(operations as Promise<unknown>[]));
+    prismaMock.$transaction.mockImplementation((run: (tx: typeof prismaMock) => Promise<unknown>) => run(prismaMock));
     hashingMock = {
       hash: jest.fn().mockResolvedValue(FAKE_HASH),
       verify: jest.fn().mockResolvedValue(true),
@@ -273,6 +274,49 @@ describe('UsersService', () => {
     });
   });
 
+  describe('create — papel e hierarquia', () => {
+    const dto = {
+      name: 'João Silva',
+      email: 'joao@example.com',
+      password: 'Senh@123!',
+      role: 'CONGREGATION_ASSISTANT' as const,
+      congregationId: CONGREGATION_ID,
+    };
+
+    it.each(['CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'] as const)(
+      'deve negar a criação ao papel %s',
+      async (role) => {
+        await expect(service.create(CIRCUIT_ID, dto, buildCaller({ role }))).rejects.toThrow(ForbiddenException);
+        expect(prismaMock.user.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('deve negar a criação em outro circuito', async () => {
+      await expect(service.create(CIRCUIT_ID, dto, buildCaller({ circuitId: 'outro-circuito' }))).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(prismaMock.user.create).not.toHaveBeenCalled();
+    });
+
+    it('deve negar ao CIRCUIT_ASSISTANT criar conta de CIRCUIT_COORDINATOR', async () => {
+      await expect(
+        service.create(CIRCUIT_ID, { ...dto, role: 'CIRCUIT_COORDINATOR' }, buildCaller({ role: 'CIRCUIT_ASSISTANT' })),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prismaMock.user.create).not.toHaveBeenCalled();
+    });
+
+    it('deve permitir ao CIRCUIT_ASSISTANT criar os demais papéis', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.congregation.findUnique.mockResolvedValue(buildCongregation());
+      prismaMock.user.findUnique.mockResolvedValue(null);
+      prismaMock.user.create.mockResolvedValue(buildUserRaw({ role: 'CONGREGATION_ASSISTANT' }));
+
+      const result = await service.create(CIRCUIT_ID, dto, buildCaller({ role: 'CIRCUIT_ASSISTANT' }));
+
+      expect(result.role).toBe('CONGREGATION_ASSISTANT');
+    });
+  });
+
   // ── findByCircuit ─────────────────────────────────────────────
   describe('findByCircuit', () => {
     it('deve retornar lista paginada de usuarios', async () => {
@@ -295,6 +339,16 @@ describe('UsersService', () => {
       await expect(service.findByCircuit(CIRCUIT_ID, callerDeOutroCircuito, 1, 20)).rejects.toThrow(ForbiddenException);
       expect(prismaMock.user.findMany).not.toHaveBeenCalled();
     });
+
+    it.each(['CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'] as const)(
+      'deve negar a listagem ao papel %s, sem consultar usuarios',
+      async (role) => {
+        await expect(service.findByCircuit(CIRCUIT_ID, buildCaller({ role }), 1, 20)).rejects.toThrow(
+          ForbiddenException,
+        );
+        expect(prismaMock.user.findMany).not.toHaveBeenCalled();
+      },
+    );
 
     it('deve calcular totalPages corretamente', async () => {
       prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
@@ -338,6 +392,16 @@ describe('UsersService', () => {
         ForbiddenException,
       );
     });
+
+    it.each(['CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'])(
+      'deve recusar o papel %s antes de ler a conta, mesmo a própria',
+      async (role) => {
+        const caller = buildCaller({ sub: USER_ID, role, congregationId: CONGREGATION_ID });
+
+        await expect(service.findOne(USER_ID, caller)).rejects.toThrow(ForbiddenException);
+        expect(prismaMock.user.findUnique).not.toHaveBeenCalled();
+      },
+    );
   });
 
   // ── update ────────────────────────────────────────────────────
@@ -520,6 +584,122 @@ describe('UsersService', () => {
     });
   });
 
+  describe('update e remove — papel e hierarquia', () => {
+    const TARGET_ID = 'target-user';
+
+    it.each(['CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'] as const)(
+      'deve negar as duas ações ao papel %s, mesmo sobre a própria conta',
+      async (role) => {
+        const caller = buildCaller({ role });
+
+        await expect(service.update(USER_ID, { name: 'Novo' }, caller)).rejects.toThrow(ForbiddenException);
+        await expect(service.remove(USER_ID, caller)).rejects.toThrow(ForbiddenException);
+        expect(prismaMock.user.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('deve negar as duas ações sobre conta de outro circuito', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ id: TARGET_ID, circuitId: 'outro-circuito' }));
+
+      await expect(service.update(TARGET_ID, { name: 'Novo' }, buildCaller())).rejects.toThrow(ForbiddenException);
+      await expect(service.remove(TARGET_ID, buildCaller())).rejects.toThrow(ForbiddenException);
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+    });
+
+    it('deve negar ao CIRCUIT_ASSISTANT alterar ou desativar o CIRCUIT_COORDINATOR', async () => {
+      const caller = buildCaller({ role: 'CIRCUIT_ASSISTANT' });
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ id: TARGET_ID, role: 'CIRCUIT_COORDINATOR' }));
+
+      await expect(service.update(TARGET_ID, { name: 'Novo' }, caller)).rejects.toThrow(ForbiddenException);
+      await expect(service.remove(TARGET_ID, caller)).rejects.toThrow(ForbiddenException);
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+    });
+
+    it.each(['CIRCUIT_ASSISTANT', 'CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'] as const)(
+      'deve negar ao CIRCUIT_ASSISTANT promover %s a CIRCUIT_COORDINATOR',
+      async (role) => {
+        prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ id: TARGET_ID, role }));
+
+        await expect(
+          service.update(TARGET_ID, { role: 'CIRCUIT_COORDINATOR' }, buildCaller({ role: 'CIRCUIT_ASSISTANT' })),
+        ).rejects.toThrow(ForbiddenException);
+        expect(prismaMock.user.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT'],
+      ['CIRCUIT_ASSISTANT', 'CONGREGATION_COORDINATOR'],
+    ] as const)('deve negar a %s mudar o próprio papel', async (role, newRole) => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ role }));
+
+      await expect(service.update(USER_ID, { role: newRole }, buildCaller({ sub: USER_ID, role }))).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+    });
+
+    it('deve aceitar o próprio papel repetido no corpo, porque nada muda', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw());
+      prismaMock.user.update.mockResolvedValue(buildUserRaw({ name: 'Novo' }));
+
+      const result = await service.update(USER_ID, { name: 'Novo', role: 'CIRCUIT_COORDINATOR' }, buildCaller());
+
+      expect(result.name).toBe('Novo');
+    });
+
+    it('deve travar a conta antes de ler o papel do alvo', async () => {
+      const calls: string[] = [];
+      prismaMock.$queryRaw.mockImplementation((() => {
+        calls.push('lock');
+        return Promise.resolve([]);
+      }) as never);
+      prismaMock.user.findUnique.mockImplementation((() => {
+        calls.push('read');
+        return Promise.resolve(buildUserRaw());
+      }) as never);
+      prismaMock.user.update.mockResolvedValue(buildUserRaw());
+
+      await service.update(USER_ID, { name: 'Novo' }, buildCaller());
+      await service.remove(USER_ID, buildCaller());
+
+      expect(calls).toEqual(['lock', 'read', 'lock', 'read']);
+    });
+
+    it('deve levar o papel novo a todos os vínculos de congregação da conta', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ id: TARGET_ID, role: 'CONGREGATION_ASSISTANT' }));
+      prismaMock.user.update.mockResolvedValue(buildUserRaw({ id: TARGET_ID, role: 'CONGREGATION_COORDINATOR' }));
+
+      await service.update(TARGET_ID, { role: 'CONGREGATION_COORDINATOR' }, buildCaller());
+
+      expect(prismaMock.userCongregation.updateMany).toHaveBeenCalledWith({
+        where: { userId: TARGET_ID },
+        data: { role: 'CONGREGATION_COORDINATOR' },
+      });
+    });
+
+    it('deve lançar 422 ao dar papel de congregação a conta sem congregação', async () => {
+      const target = { ...buildUserRaw({ id: TARGET_ID, role: 'CIRCUIT_ASSISTANT' }), congregationId: null };
+      prismaMock.user.findUnique.mockResolvedValue(target);
+
+      await expect(service.update(TARGET_ID, { role: 'CONGREGATION_ASSISTANT' }, buildCaller())).rejects.toThrow(
+        UnprocessableEntityException,
+      );
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('própria conta', () => {
+    it('deve recusar a troca da própria senha e a desativação da própria conta', async () => {
+      const caller = buildCaller({ sub: USER_ID });
+
+      await expect(service.update(USER_ID, { password: 'OutraSenha@123' }, caller)).rejects.toThrow(ForbiddenException);
+      await expect(service.remove(USER_ID, caller)).rejects.toThrow(ForbiddenException);
+
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
   // ── findByEmailForAuth ───────────────────────────────────────
   describe('findByEmailForAuth', () => {
     it('deve retornar usuario com passwordHash quando existe', async () => {
@@ -583,29 +763,6 @@ describe('UsersService', () => {
   });
 
   describe('visibilidade de phone e perfil próprio (SUC-62)', () => {
-    it('deve ocultar phone de terceiros em findOne quando o chamador tem papel de congregação', async () => {
-      const otherId = 'u9u9u9u9-0000-0000-0000-000000000099';
-      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ id: otherId, phone: '11987654321' }));
-
-      const result = await service.findOne(
-        otherId,
-        buildCaller({ sub: USER_ID, role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID }),
-      );
-
-      expect(result.phone).toBeNull();
-    });
-
-    it('deve exibir o próprio phone em findOne para papel de congregação consultando a si mesmo', async () => {
-      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ id: USER_ID, phone: '11987654321' }));
-
-      const result = await service.findOne(
-        USER_ID,
-        buildCaller({ sub: USER_ID, role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID }),
-      );
-
-      expect(result.phone).toBe('11987654321');
-    });
-
     it('deve exibir phone de terceiros em findOne quando o chamador tem papel de circuito', async () => {
       const otherId = 'u9u9u9u9-0000-0000-0000-000000000099';
       prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ id: otherId, phone: '11987654321' }));
@@ -615,31 +772,9 @@ describe('UsersService', () => {
       expect(result.phone).toBe('11987654321');
     });
 
-    it('deve filtrar phone de terceiros em findByCircuit para papel de congregação', async () => {
-      const otherId = 'u9u9u9u9-0000-0000-0000-000000000099';
-      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
-      prismaMock.user.findMany.mockResolvedValue([
-        buildUserRaw({ id: USER_ID, phone: '11911112222' }),
-        buildUserRaw({ id: otherId, phone: '11933334444' }),
-      ]);
-      prismaMock.user.count.mockResolvedValue(2);
-
-      const result = await service.findByCircuit(
-        CIRCUIT_ID,
-        buildCaller({ sub: USER_ID, role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID }),
-        1,
-        20,
-      );
-
-      expect(result.data.map((u) => [u.id, u.phone])).toEqual([
-        [USER_ID, '11911112222'],
-        [otherId, null],
-      ]);
-    });
-
     it('deve retornar o próprio phone em findMe', async () => {
       prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ phone: '11911112222' }));
-      const caller = buildCaller({ role: 'CONGREGATION_ASSISTANT', congregationId: CONGREGATION_ID });
+      const caller = buildCaller({ sub: USER_ID, role: 'CONGREGATION_ASSISTANT', congregationId: CONGREGATION_ID });
 
       const me = await service.findMe(caller);
 
@@ -649,13 +784,13 @@ describe('UsersService', () => {
     it('deve lançar NotFoundException em findMe quando o usuário não existe', async () => {
       prismaMock.user.findUnique.mockResolvedValue(null);
 
-      await expect(service.findMe(buildCaller())).rejects.toThrow(NotFoundException);
+      await expect(service.findMe(buildCaller({ sub: USER_ID }))).rejects.toThrow(NotFoundException);
     });
 
     it('deve atualizar phone em updateMe', async () => {
       prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ phone: '11911112222' }));
       prismaMock.user.update.mockResolvedValue(buildUserRaw({ phone: '19998887766' }));
-      const caller = buildCaller({ role: 'CONGREGATION_ASSISTANT', congregationId: CONGREGATION_ID });
+      const caller = buildCaller({ sub: USER_ID, role: 'CONGREGATION_ASSISTANT', congregationId: CONGREGATION_ID });
 
       const updated = await service.updateMe({ phone: '19998887766' }, caller);
 
@@ -670,7 +805,7 @@ describe('UsersService', () => {
       prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ name: 'Marcos Oliveira', phone: '11911112222' }));
       prismaMock.user.update.mockResolvedValue(buildUserRaw({ name: 'Marcos A. Oliveira', phone: '11911112222' }));
 
-      const updated = await service.updateMe({ name: 'Marcos A. Oliveira' }, buildCaller());
+      const updated = await service.updateMe({ name: 'Marcos A. Oliveira' }, buildCaller({ sub: USER_ID }));
 
       expect(updated.name).toBe('Marcos A. Oliveira');
       expect(updated.phone).toBe('11911112222');
@@ -688,7 +823,7 @@ describe('UsersService', () => {
       prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ name: 'Marcos Oliveira', phone: '11911112222' }));
       prismaMock.user.update.mockResolvedValue(buildUserRaw({ name: 'Marcos Silva', phone: null }));
 
-      const updated = await service.updateMe({ name: 'Marcos Silva', phone: null }, buildCaller());
+      const updated = await service.updateMe({ name: 'Marcos Silva', phone: null }, buildCaller({ sub: USER_ID }));
 
       expect(updated.name).toBe('Marcos Silva');
       expect(updated.phone).toBeNull();
@@ -706,7 +841,7 @@ describe('UsersService', () => {
       prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ phone: '11911112222' }));
       prismaMock.user.update.mockResolvedValue(buildUserRaw({ phone: null }));
 
-      const updated = await service.updateMe({ phone: null }, buildCaller());
+      const updated = await service.updateMe({ phone: null }, buildCaller({ sub: USER_ID }));
 
       expect(updated.phone).toBeNull();
       expect(prismaMock.user.update).toHaveBeenCalledWith({
@@ -718,12 +853,14 @@ describe('UsersService', () => {
     it('deve lançar NotFoundException em updateMe quando o usuário não existe', async () => {
       prismaMock.user.findUnique.mockResolvedValue(null);
 
-      await expect(service.updateMe({ phone: '19998887766' }, buildCaller())).rejects.toThrow(NotFoundException);
+      await expect(service.updateMe({ phone: '19998887766' }, buildCaller({ sub: USER_ID }))).rejects.toThrow(
+        NotFoundException,
+      );
     });
 
     it('não deve gravar no banco em updateMe quando phone é omitido', async () => {
       prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ phone: '11911112222' }));
-      const caller = buildCaller({ role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID });
+      const caller = buildCaller({ sub: USER_ID, role: 'CONGREGATION_COORDINATOR', congregationId: CONGREGATION_ID });
 
       const result = await service.updateMe({}, caller);
 
@@ -735,11 +872,11 @@ describe('UsersService', () => {
       prismaMock.user.findUnique.mockResolvedValue(buildUserRaw({ name: 'Marcos Oliveira', phone: '11911112222' }));
       prismaMock.user.update.mockResolvedValue(buildUserRaw({ name: 'Marcos Oliveira', phone: '19998887766' }));
 
-      await service.updateMe({ name: 'Marcos Oliveira', phone: '11911112222' }, buildCaller());
+      await service.updateMe({ name: 'Marcos Oliveira', phone: '11911112222' }, buildCaller({ sub: USER_ID }));
       expect(prismaMock.user.update).not.toHaveBeenCalled();
       expect(auditLogMock.log).not.toHaveBeenCalled();
 
-      await service.updateMe({ name: 'Marcos Oliveira', phone: '19998887766' }, buildCaller());
+      await service.updateMe({ name: 'Marcos Oliveira', phone: '19998887766' }, buildCaller({ sub: USER_ID }));
       expect(prismaMock.user.update).toHaveBeenCalledWith({
         where: { id: USER_ID },
         data: { phone: '19998887766' },
@@ -769,11 +906,11 @@ describe('UsersService', () => {
           congregationId: CONGREGATION_ID,
           phone: '11987654321',
         },
-        buildCaller(),
+        buildCaller({ sub: USER_ID }),
       );
       expect(created.phone).toBe('11987654321');
 
-      const updated = await service.update(USER_ID, { phone: null }, buildCaller());
+      const updated = await service.update(USER_ID, { phone: null }, buildCaller({ sub: USER_ID }));
       expect(updated.phone).toBeNull();
       expect(prismaMock.user.update).toHaveBeenCalledWith(
         expect.objectContaining({

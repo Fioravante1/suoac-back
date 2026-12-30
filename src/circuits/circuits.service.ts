@@ -2,6 +2,7 @@ import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nest
 import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
+import { checkCircuitRole } from '../common/authorization/role-policy.util';
 import { UserRole } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
 import type { UpdateCircuitDto } from './dto/update-circuit.dto';
@@ -106,6 +107,7 @@ export class CircuitsService {
   }
 
   async update(id: string, dto: UpdateCircuitDto, user: JwtPayload): Promise<CircuitResponse> {
+    checkCircuitRole(user, 'alterar o circuito');
     const existing = await this.findOne(id, user);
     const name = dto.name?.trim().toUpperCase();
 

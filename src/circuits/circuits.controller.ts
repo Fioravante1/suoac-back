@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch } from '@nestjs/common';
-import { ApiNotFoundResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import { ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../auth/decorators/roles.decorator';
 import type { CircuitSummaryResponse } from './interfaces/circuit-summary-response.interface';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -71,6 +71,8 @@ export class CircuitsController {
   }
 
   @Patch(':id')
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+  @ApiForbiddenResponse({ description: 'Papel de congregação ou outro circuito.' })
   async update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateCircuitDto,

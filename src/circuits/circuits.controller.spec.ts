@@ -117,6 +117,13 @@ describe('CircuitsController', () => {
     });
   });
 
+  it('restringe a atualização aos papéis do circuito', () => {
+    expect(Reflect.getMetadata(ROLES_KEY, CircuitsController.prototype.update)).toEqual([
+      'CIRCUIT_COORDINATOR',
+      'CIRCUIT_ASSISTANT',
+    ]);
+  });
+
   it('delega o resumo com o usuário completo e restringe os papéis', async () => {
     const user = buildUser();
     const summary = { activeCongregationCount: 20, activeCoordinatorCount: 18, pendingInvitationCount: 2 };

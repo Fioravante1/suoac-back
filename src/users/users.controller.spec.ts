@@ -1,5 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
@@ -217,6 +218,22 @@ describe('UsersController', () => {
       serviceMock.remove.mockRejectedValue(new NotFoundException('Usuario nao encontrado'));
 
       await expect(controller.remove('id-inexistente', buildUser())).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('política de papel', () => {
+    it.each(['create', 'findByCircuit', 'update', 'remove'] as const)(
+      'restringe %s aos papéis do circuito',
+      (method) => {
+        expect(Reflect.getMetadata(ROLES_KEY, UsersController.prototype[method])).toEqual([
+          'CIRCUIT_COORDINATOR',
+          'CIRCUIT_ASSISTANT',
+        ]);
+      },
+    );
+
+    it.each(['findMe', 'updateMe'] as const)('não restringe %s: os quatro papéis usam o próprio perfil', (method) => {
+      expect(Reflect.getMetadata(ROLES_KEY, UsersController.prototype[method])).toBeUndefined();
     });
   });
 });

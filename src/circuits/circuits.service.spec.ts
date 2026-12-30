@@ -230,6 +230,34 @@ describe('CircuitsService', () => {
       await expect(service.update('id-inexistente', { name: 'Novo' }, buildUser())).rejects.toThrow(NotFoundException);
     });
 
+    it('deve permitir a atualização ao CIRCUIT_ASSISTANT', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+      prismaMock.circuit.update.mockResolvedValue(buildCircuit({ name: 'SP-02' }));
+
+      const result = await service.update(CIRCUIT_ID, { name: 'SP-02' }, buildUser({ role: 'CIRCUIT_ASSISTANT' }));
+
+      expect(result.name).toBe('SP-02');
+    });
+
+    it.each(['CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'] as const)(
+      'deve negar a atualização ao papel %s, sem gravar nada',
+      async (role) => {
+        await expect(service.update(CIRCUIT_ID, { name: 'SP-02' }, buildUser({ role }))).rejects.toThrow(
+          ForbiddenException,
+        );
+        expect(prismaMock.circuit.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('deve negar a atualização de outro circuito, sem gravar nada', async () => {
+      prismaMock.circuit.findUnique.mockResolvedValue(buildCircuit());
+
+      await expect(
+        service.update(CIRCUIT_ID, { name: 'SP-02' }, buildUser({ circuitId: 'outro-circuito' })),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prismaMock.circuit.update).not.toHaveBeenCalled();
+    });
+
     it('deve aceitar body vazio sem alterar campos', async () => {
       const existing = buildCircuit();
 
