@@ -48,7 +48,7 @@ describe('Ocupação dos ônibus — contrato HTTP', () => {
     prismaMock.$transaction.mockImplementation((callback: unknown) =>
       (callback as (tx: unknown) => Promise<unknown>)(prismaMock),
     );
-    prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
+    prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
     prismaMock.event.findUnique.mockResolvedValue({ circuitId: CIRCUIT_ID, eventDays: [] } as never);
     prismaMock.bus.findUnique.mockResolvedValue({
       id: RESOURCE_ID,
