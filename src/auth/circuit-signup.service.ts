@@ -27,6 +27,7 @@ import type { CreateCircuitSignupDto } from './dto/create-circuit-signup.dto';
 import type { AuthResponse } from './interfaces/auth-response.interface';
 import type { CircuitSignupPayload } from './interfaces/circuit-signup-payload.interface';
 import type { SessionUser } from './interfaces/session-user.interface';
+import { LoginThrottleService } from './login-throttle.service';
 
 /** Client dentro de uma transação interativa do Prisma. */
 type PrismaTransaction = Parameters<Parameters<PrismaService['client']['$transaction']>[0]>[0];
@@ -74,6 +75,7 @@ export class CircuitSignupService {
     private readonly emailSender: EmailSender,
     private readonly authService: AuthService,
     private readonly auditLogService: AuditLogService,
+    private readonly loginThrottle: LoginThrottleService,
     config: ConfigService,
   ) {
     const configuredMax = parseInt(config.get<string>('CIRCUIT_SIGNUP_MAX_PER_HOUR') ?? '', 10);
@@ -148,7 +150,9 @@ export class CircuitSignupService {
 
     if (outcome.status === 'conflict') {
       const fields = outcome.conflicts.map((conflict) => conflict.field).join(',');
-      this.logger.warn(`Autocadastro recusado por conflito — fields=${fields} email="${email}"`);
+      this.logger.warn(
+        `Autocadastro recusado por conflito — fields=${fields} chave=${this.loginThrottle.logKeyFor(email)}`,
+      );
       throw new ConflictException(this.buildConflictBody(outcome.conflicts));
     }
 
@@ -168,7 +172,7 @@ export class CircuitSignupService {
     const payload = this.readPayload(request);
 
     if (!this.codeMatches(request.codeHash, dto.email, dto.code)) {
-      await this.registerFailedAttempt(request, dto.email);
+      await this.registerFailedAttempt(request);
       throw new BadRequestException('Codigo de confirmacao invalido');
     }
 
@@ -396,7 +400,7 @@ export class CircuitSignupService {
     });
 
     if (!request?.codeHash) {
-      this.logger.warn(`Confirmação sem rascunho correspondente — email="${email}"`);
+      this.logger.warn(`Confirmação sem rascunho correspondente — chave=${this.loginThrottle.logKeyFor(email)}`);
       throw new BadRequestException('Codigo de confirmacao invalido');
     }
 
@@ -445,7 +449,7 @@ export class CircuitSignupService {
    * estourou o teto — o rascunho está morto, e a resposta é a de rascunho
    * inútil, não a de código errado.
    */
-  private async registerFailedAttempt(request: PendingRequest, email: string): Promise<void> {
+  private async registerFailedAttempt(request: PendingRequest): Promise<void> {
     const { count } = await this.prisma.client.circuitSignupRequest.updateMany({
       where: { id: request.id, attempts: { lt: CIRCUIT_SIGNUP.MAX_CODE_ATTEMPTS } },
       data: { attempts: { increment: 1 } },
@@ -456,7 +460,7 @@ export class CircuitSignupService {
       throw new GoneException('Codigo de confirmacao expirado');
     }
 
-    this.logger.warn(`Código de confirmação incorreto — requestId=${request.id} email="${email}"`);
+    this.logger.warn(`Código de confirmação incorreto — requestId=${request.id}`);
   }
 
   /**
@@ -573,7 +577,7 @@ export class CircuitSignupService {
       return;
     }
 
-    this.logger.warn(`Limite de solicitações de autocadastro atingido — email="${email}"`);
+    this.logger.warn(`Limite de solicitações de autocadastro atingido — chave=${this.loginThrottle.logKeyFor(email)}`);
 
     // O Nest não traz exceção para 429. O corpo é montado à mão para seguir o
     // formato de erro do projeto; sem isso o campo `error` sairia como

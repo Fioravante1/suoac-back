@@ -77,7 +77,7 @@ describe('PATCH /event-passengers/:id/days/:eventDayId/seat — contrato HTTP', 
     prismaMock.$transaction.mockImplementation((callback: unknown) =>
       (callback as (tx: unknown) => Promise<unknown>)(prismaMock),
     );
-    prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
+    prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
     prismaMock.eventPassenger.findUnique.mockResolvedValue({
       eventId: 'event-1',
       event: { circuitId: CIRCUIT_ID },

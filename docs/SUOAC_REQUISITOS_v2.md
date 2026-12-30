@@ -1,8 +1,8 @@
 # SUOAC - Sistema Unificado de Ônibus para Assembleias e Congressos
 
 **Documento de Requisitos**
-**Versão:** 2.3
-**Data:** 29/12/2026
+**Versão:** 2.4
+**Data:** 30/12/2026
 
 ---
 
@@ -64,6 +64,11 @@ Facilitar o gerenciamento de inscrições, pagamentos e logística de transporte
 - Inscrição com pagamento registrado não pode ser removida (2.3.6 e regra 4)
 - Nova regra de negócio 23, sobre a importação
 
+### 1.7 Mudanças na v2.4
+
+- O assistente da congregação não finaliza nem reabre a lista (2.1.1)
+- Devoluções: a congregação registra as próprias, e só o circuito as estorna (regra 24)
+
 ---
 
 ## 2. REQUISITOS FUNCIONAIS
@@ -75,7 +80,7 @@ Facilitar o gerenciamento de inscrições, pagamentos e logística de transporte
 - **Coordenador do Circuito:** Visão completa do sistema, cria eventos, define prazos e valores, visualiza todas as congregações, gera relatórios gerais
 - **Assistente do Circuito:** Mesmas permissões do coordenador (perfil de backup), com as exceções descritas nas regras de negócio: não administra a conta do coordenador do circuito nem atribui esse papel (regra 12) e não altera os prazos do evento aberto (regra 13)
 - **Coordenador da Congregação:** Visão e gestão exclusiva da sua congregação
-- **Assistente da Congregação:** Mesmas permissões do coordenador da congregação
+- **Assistente da Congregação:** Mesmas permissões do coordenador da congregação, exceto finalizar e reabrir a lista da congregação
 
 #### 2.1.2 Funcionalidades de Usuários
 
@@ -517,6 +522,7 @@ Permite que coordenadores e assistentes (tanto do circuito quanto das congregaç
 21. **Gestão de ônibus — valor:** O `ticketPrice` do evento é o valor por assento, já calculado pelo coordenador do circuito a partir do custo do ônibus dividido pela capacidade. O sistema de ônibus é logístico e não altera o cálculo financeiro dos passageiros
 22. **Gestão de ônibus — alocação automática:** O sistema aloca e libera as poltronas conforme a seção 2.7.5
 23. **Importação de lista:** Segue as regras da inscrição individual e a seção 2.3.5. A falta de lugares gera aviso e não impede a importação
+24. **Devoluções:** Em evento cancelado, a congregação registra as devoluções da própria congregação. Apenas coordenador e assistente do circuito podem estornar uma devolução registrada
 
 ---
 
@@ -691,6 +697,7 @@ O MVP deve cobrir o fluxo essencial: criar evento (com suporte a multi-dia), cad
 | 2.1 | 27/05/2026 | Gestão de Ônibus promovida a requisito funcional (seção 2.7). Detalhamento de ônibus por dia, cotas por congregação, compartilhamento, visibilidade e modelo financeiro. Novas regras de negócio (14-22). Fluxos atualizados. BusesModule adicionado |
 | 2.2 | 23/12/2026 | Poltrona individual por passageiro e dia e alocação automática, no lugar das cotas por congregação (seção 2.7 e regras 14, 16 a 20 e 22), para seguir o redesign (SUC-7, SUC-142) |
 | 2.3 | 29/12/2026 | Importação de lista promovida a requisito funcional (seção 2.3.5 e regra 23) e remoção de inscrição com pagamento impedida (seção 2.3.6 e regra 4), para seguir o redesign (SUC-8, SUC-157) |
+| 2.4 | 30/12/2026 | Permissão do assistente da congregação na lista (seção 2.1.1) e regra de devoluções (regra 24), como o sistema passa a aplicar (SUC-183) |
 
 ---
 

@@ -62,7 +62,7 @@ describe('GET /events/:eventId/passengers — contrato HTTP', () => {
 
   beforeEach(() => {
     mockReset(prismaMock);
-    prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
+    prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
   });
 
   function mockEvent(overrides: object = {}): void {

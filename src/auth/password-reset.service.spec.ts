@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, GoneException, HttpException } from '@nestjs/common';
+import { BadRequestException, ConflictException, GoneException, HttpException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
@@ -26,6 +26,7 @@ const USER_ID = 'u1u2u3u4-0000-0000-0000-000000000001';
 const REQUEST_ID = 'r1r2r3r4-0000-0000-0000-000000000001';
 const EMAIL = 'joao@example.com';
 const TOKEN = 'a'.repeat(64);
+const LOG_KEY = 'abc123def456';
 const FRONTEND_URL = 'https://suoac.example.com';
 
 // ── Helpers ──────────────────────────────────────────────────────
@@ -71,7 +72,7 @@ describe('PasswordResetService', () => {
   let service: PasswordResetService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
   let hashingMock: jest.Mocked<Pick<HashingService, 'hash'>>;
-  let loginThrottleMock: { clear: jest.Mock };
+  let loginThrottleMock: { clear: jest.Mock; logKeyFor: jest.Mock };
   let emailSenderMock: jest.Mocked<Pick<EmailSender, 'send'>>;
   let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
 
@@ -79,7 +80,10 @@ describe('PasswordResetService', () => {
     prismaMock = mockDeep<PrismaClientType>();
     prismaMock.$transaction.mockImplementation((operations: unknown) => Promise.all(operations as Promise<unknown>[]));
     hashingMock = { hash: jest.fn().mockResolvedValue('novo-hash') };
-    loginThrottleMock = { clear: jest.fn().mockResolvedValue({ count: 1 }) };
+    loginThrottleMock = {
+      clear: jest.fn().mockResolvedValue({ count: 1 }),
+      logKeyFor: jest.fn().mockReturnValue(LOG_KEY),
+    };
     emailSenderMock = { send: jest.fn().mockResolvedValue(undefined) };
     auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
 
@@ -109,6 +113,35 @@ describe('PasswordResetService', () => {
         return (arg as (tx: DeepMockProxy<PrismaClientType>) => Promise<unknown>)(prismaMock);
       }
       return Promise.resolve([]);
+    });
+  });
+
+  describe('logs sem e-mail', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it.each([
+      ['pela chave quando não há conta', null, `chave=${LOG_KEY}`],
+      ['pelo id quando a conta está inativa', buildUser({ isActive: false }), `userId=${USER_ID}`],
+    ])('deve identificar a solicitação %s', async (_case, user, expected) => {
+      const debugSpy = jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
+      prismaMock.user.findUnique.mockResolvedValue(user as never);
+
+      await service.requestReset({ email: EMAIL });
+
+      expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining(expected));
+      expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(EMAIL);
+    });
+
+    it('deve identificar pela chave o limite de solicitações atingido', async () => {
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      prismaMock.passwordResetRequest.count.mockResolvedValue(99);
+
+      await expect(service.requestReset({ email: EMAIL })).rejects.toThrow(HttpException);
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`chave=${LOG_KEY}`));
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(EMAIL);
     });
   });
 

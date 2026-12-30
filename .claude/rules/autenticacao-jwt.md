@@ -16,16 +16,15 @@ paths:
 ### Fluxo
 1. `POST /auth/login` — conta a tentativa (`429 LOGIN_THROTTLED` durante a espera), valida email/senha, zera a contagem e retorna `{ accessToken, refreshToken, user }`
 2. Requests autenticados enviam `Authorization: Bearer <accessToken>`
-3. `POST /auth/refresh` — acha a `Session` pelo `sid`, valida o hash e rotaciona os tokens só dessa sessão; token reutilizado derruba só ela
+3. `POST /auth/refresh` — acha a `Session` pelo `sid`, valida o hash e rotaciona os tokens só dessa sessão. Refresh já trocado recebe `401`, e a sessão **continua aberta**, de propósito: duas abas que renovam juntas apresentam o mesmo token, e a que perde não pode derrubar a que venceu
 4. `POST /auth/logout` — apaga só a `Session` do `sid` do access token (requer autenticacao)
 5. Redefinir a senha por e-mail apaga todas as `Session` do usuário e incrementa `sessionVersion`. Trocar a senha (`POST /auth/change-password`) faz o mesmo por padrão; com `revokeOtherSessions: false` a versão não muda, só a sessão atual é reemitida e as outras seguem válidas. A troca limita erros de senha atual a 5 em 15 min por usuário (`429 PASSWORD_CHANGE_LOCKED`). Login limpa as vencidas e mantém no máximo 10 por usuário (as menos usadas caem)
 
 ### Guards Globais (ordem de execução)
 1. **`JwtAuthGuard`** — Verifica Bearer token em TODAS as rotas.
    - Rotas publicas: decorar com `@Public()` para skip (ex: `/auth/login`, `/auth/refresh`)
-2. **`RolesGuard`** — Verifica role do usuario.
-   - Usar `@Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')` no controller/handler
-   - Sem `@Roles()` definido → permite qualquer usuario autenticado. Rota de escrita declara o papel, salvo a que é aberta aos quatro de propósito, como `PATCH /users/me`, e o confere de novo no service (ver `autorizacao-por-circuito.md`)
+2. **`RolesGuard`** — Aplica a política de acesso da rota (ver "Política de acesso da rota").
+   - Rota sem política declarada responde `403` a todos. O papel é conferido de novo no service (ver `autorizacao-por-circuito.md`)
 3. **`CircuitOwnershipGuard`** — Verifica ownership do circuito em rotas com `:circuitId` no path.
    - Ver `.claude/rules/autorizacao-por-circuito.md` para detalhes
 
@@ -37,10 +36,72 @@ paths:
 - **Use guards para politica HTTP transversal, nao para regra de negocio especifica:** regras dependentes de dados do banco (ex: evento pertence ao circuito, passageiro pertence a congregacao, pagamento pertence a inscricao) ficam no service/use case com queries explicitas e testes unitarios.
 - **Toda nova regra de guard precisa de testes:** ao criar ou alterar um guard/decorator de autorizacao, adicione specs cobrindo allow/deny, rota publica quando aplicavel, ausencia de user no request e divergencia de ownership.
 
+### Política de acesso da rota
+
+Toda rota declara **uma** política, no método ou na classe. A do método vale mais que a da classe.
+
+| Decorator | Quem entra |
+| - | - |
+| `@Public()` | qualquer um, sem sessão |
+| `@Roles(...)` | só os papéis da lista |
+| `@AnyRole()` | os quatro papéis, com sessão |
+
+**Fazer**
+- **Declarar `@Public`, `@Roles` ou `@AnyRole` em toda rota nova.** Sem isso o `npm run check` falha
+  (`src/app.routes-access-policy.spec.ts`) e, em execução, a rota responde `403`.
+- **Refletir o acesso efetivo.** Se o service recusa um papel sempre, o decorator também o deixa de fora.
+
+**Não fazer**
+- **Não usar `@AnyRole` para fazer o teste passar.** Ele é uma decisão de acesso, com motivo registrado no PR.
+- **Não pôr `@Public()` na classe quando algum método exige sessão:** o `JwtAuthGuard` pularia a sessão nele.
+- **Não registrar rota direto no Fastify:** ela não passa pelos guards nem aparece nos testes de política.
+
+```ts
+// Errado: não diz quem entra, e responde 403 a todos
+@Get('events/:eventId/days')
+async findByEvent(...) {}
+
+// Correto: os quatro papéis veem os dias, e o service confere circuito e participação
+@AnyRole()
+@Get('events/:eventId/days')
+async findByEvent(...) {}
+```
+
 ### Decorators
-- `@Public()` — marca rota como publica (skip JWT guard)
-- `@Roles(...roles)` — define roles permitidas para o endpoint
+- `@Public()`, `@Roles(...roles)` e `@AnyRole()` — política de acesso da rota
 - `@CurrentUser()` — extrai `JwtPayload` do request (ex: `@CurrentUser('sub')` retorna userId)
+
+### Mudança na conta encerra o acesso
+
+O access token carrega papel, circuito e congregações, e o `RolesGuard` e os services decidem por ele. O
+`JwtAuthGuard` confere `isActive` e `sessionVersion` no banco a cada requisição e responde `401`, sem `code`,
+como no token vencido.
+
+**Fazer**
+- **Toda mudança em `isActive`, `role`, `circuitId`, `congregationId` ou senha incrementa `sessionVersion` e
+  apaga as sessões da conta, na mesma transação.** Vale também para a retirada de um vínculo em
+  `user_congregations`. Modelos: `UsersService.update` e `CongregationTeamService.removeAssistant`.
+- **Comparar com o valor gravado:** repetir no corpo o papel ou a congregação atual não é mudança e não
+  derruba ninguém.
+- **Testar que o token emitido antes da mudança recebe `401`**, que o refresh dele é recusado e que a sessão
+  de outra conta segue valendo.
+
+**Não fazer**
+- **Não confiar que o papel e o vínculo do token ainda valem** depois de uma mudança na conta.
+- **Não desativar usuário alterando só `isActive`.**
+
+```ts
+// Errado: a sessão continua gravada e o token emitido antes segue na versão atual
+await tx.user.update({ where: { id }, data: { isActive: false } });
+
+// Correto: versão e sessões mudam junto com a conta
+await tx.user.update({ where: { id }, data: { isActive: false, sessionVersion: { increment: 1 } } });
+await tx.session.deleteMany({ where: { userId: id } });
+```
+
+Não encerram as outras sessões: a troca voluntária de senha com `revokeOtherSessions: false`, em que a pessoa
+escolhe manter os outros aparelhos; o novo hash da mesma senha no login; e o aceite de convite que só
+**acrescenta** uma congregação, porque o token antigo fica com menos acesso, nunca com mais.
 
 ### Limite de tentativas
 

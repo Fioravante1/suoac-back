@@ -105,7 +105,8 @@ export class AuthService {
       // Executa um verify "dummy" para que o tempo de resposta seja indistinguível
       // do caminho de senha incorreta, prevenindo enumeração de usuários por timing.
       await this.hashingService.verify(DUMMY_PASSWORD_HASH, dto.password).catch(() => false);
-      this.logger.warn(`Tentativa de login falhou — email="${dto.email}"`);
+      const subject = user ? `userId=${user.id}` : `chave=${this.loginThrottle.logKeyFor(dto.email)}`;
+      this.logger.warn(`Tentativa de login falhou — ${subject}`);
       throw new UnauthorizedException('Credenciais invalidas');
     }
 

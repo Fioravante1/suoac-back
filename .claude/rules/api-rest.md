@@ -23,6 +23,24 @@ paths:
   - Correto: `GET /circuits/:circuitId/congregations`
   - Errado: `GET /circuits/:circuitId/congregations/:congId/passengers/:passId/payments`
 
+### Token e segredo na requisição
+
+- **Receba token e segredo no corpo da requisição**, como `POST /auth/password-resets`. O cabeçalho `Authorization`
+  continua sendo o lugar do token de acesso.
+- **Não crie rota com token no caminho nem na query.** A URL fica em log de acesso, em proxy, no histórico do navegador
+  e no cabeçalho `Referer`, e a redaction do Pino não alcança texto dentro dela.
+- **`/invitations/:token` é uma exceção que já existia, não um modelo.** O logger mascara esse caminho
+  (`src/common/logger/log-redaction.util.ts`); ação nova de convite não copia o formato.
+
+```ts
+// Errado
+@Get('confirmations/:token')
+
+// Correto
+@Post('confirmations')
+confirm(@Body() dto: ConfirmDto) {}
+```
+
 ### Métodos HTTP e Semântica
 
 | Método | Uso | Idempotente |

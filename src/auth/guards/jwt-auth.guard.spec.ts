@@ -64,7 +64,7 @@ describe('JwtAuthGuard', () => {
     };
 
     prismaMock = mockDeep<PrismaClientType>();
-    prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
+    prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
 
     reflectorMock = {
       getAllAndOverride: jest.fn().mockReturnValue(false),
@@ -140,7 +140,7 @@ describe('JwtAuthGuard', () => {
   describe('versao de sessao', () => {
     it('deve recusar token cuja versao de sessao ficou atras da do usuario', async () => {
       jwtServiceMock.verifyAsync.mockResolvedValue(buildPayload({ sessionVersion: 1 }));
-      prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 2 } as never);
+      prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 2 } as never);
       const { context } = buildExecutionContext({ authorization: 'Bearer stale-token' });
 
       await expect(guard.canActivate(context as never)).rejects.toThrow('Sessao encerrada. Entre novamente.');
@@ -149,7 +149,7 @@ describe('JwtAuthGuard', () => {
     it('deve aceitar token sem versao de sessao enquanto o usuario estiver na versao zero', async () => {
       const payload = buildPayload();
       jwtServiceMock.verifyAsync.mockResolvedValue(payload);
-      prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 0 } as never);
+      prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
       const { context, request } = buildExecutionContext({ authorization: 'Bearer legacy-token' });
 
       const result = await guard.canActivate(context as never);
@@ -160,10 +160,19 @@ describe('JwtAuthGuard', () => {
 
     it('deve recusar token sem versao de sessao depois de o usuario trocar de senha', async () => {
       jwtServiceMock.verifyAsync.mockResolvedValue(buildPayload());
-      prismaMock.user.findUnique.mockResolvedValue({ sessionVersion: 1 } as never);
+      prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 1 } as never);
       const { context } = buildExecutionContext({ authorization: 'Bearer legacy-token' });
 
       await expect(guard.canActivate(context as never)).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('deve recusar token de conta desativada, mesmo com a versao de sessao em dia', async () => {
+      jwtServiceMock.verifyAsync.mockResolvedValue(buildPayload({ sessionVersion: 1 }));
+      prismaMock.user.findUnique.mockResolvedValue({ isActive: false, sessionVersion: 1 } as never);
+      const { context, request } = buildExecutionContext({ authorization: 'Bearer inactive-account-token' });
+
+      await expect(guard.canActivate(context as never)).rejects.toThrow(UnauthorizedException);
+      expect(request.user).toBeUndefined();
     });
 
     it('deve recusar token de usuario que nao existe mais', async () => {

@@ -73,6 +73,25 @@ isolado perceba.
   portão automático dentro do `npm run check` (ver `src/common/filters/http-error-contract.spec.ts`
   e `src/auth/auth.http-contract.spec.ts`).
 
+### Matriz de papel e isolamento
+
+`test/access-matrix.e2e-spec.ts` chama todas as rotas da API com os quatro papéis e com recurso alheio. As
+rotas são lidas da aplicação; o que se espera de cada uma é escrito à mão em `test/access-matrix/routes.ts`.
+
+**Fazer**
+- **Incluir a rota nova na matriz no mesmo PR.** Sem a linha, a suíte falha e diz qual rota falta.
+- **Escrever o teste do acesso negado antes do teste do caminho feliz.** O caminho feliz passa mesmo quando
+  a restrição não existe.
+- **Usar corpo válido no caso de quem tem acesso.** Um `400` ou `422` antes da conferência do service
+  esconderia uma recusa.
+
+**Não fazer**
+- **Não tratar cobertura de linhas como prova de segurança.** Um service com 100% das linhas cobertas pode
+  aceitar o papel errado: a cobertura não diz quem pode chamar a rota.
+- **Não remover rota da matriz nem criar exceção no teste para o CI passar.** Se a matriz acusa a rota, a
+  dúvida é de acesso, e quem decide é o usuário.
+- **Não copiar o papel do decorator para a matriz sem conferir a regra:** ela existe para acusar decorator errado.
+
 ### Repetição em testes: o que extrair e o que manter
 
 Teste não segue DRY da mesma forma que código de produção. O corpo de um teste precisa contar a

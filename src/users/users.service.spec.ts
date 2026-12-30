@@ -1,4 +1,10 @@
-import { ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Logger,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -496,6 +502,35 @@ describe('UsersService', () => {
       expect(prismaMock.passwordChangeAttempt.deleteMany).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['o papel', { role: 'CIRCUIT_ASSISTANT' as const }],
+      ['a congregação', { congregationId: 'c2c2c2c2-0000-0000-0000-000000000002' }],
+    ])('deve encerrar as sessões da conta quando muda %s', async (_field, dto) => {
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw());
+      prismaMock.congregation.findUnique.mockResolvedValue(buildCongregation());
+      prismaMock.user.update.mockResolvedValue(buildUserRaw(dto));
+
+      await service.update(USER_ID, dto, buildCaller());
+
+      expect(prismaMock.user.update).toHaveBeenCalledWith({
+        where: { id: USER_ID },
+        data: { ...dto, sessionVersion: { increment: 1 } },
+      });
+      expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
+    });
+
+    it('deve manter as sessões quando o papel e a congregação enviados são os atuais', async () => {
+      const dto = { role: 'CIRCUIT_COORDINATOR' as const, congregationId: CONGREGATION_ID };
+      prismaMock.user.findUnique.mockResolvedValue(buildUserRaw());
+      prismaMock.congregation.findUnique.mockResolvedValue(buildCongregation());
+      prismaMock.user.update.mockResolvedValue(buildUserRaw());
+
+      await service.update(USER_ID, dto, buildCaller());
+
+      expect(prismaMock.user.update).toHaveBeenCalledWith({ where: { id: USER_ID }, data: dto });
+      expect(prismaMock.session.deleteMany).not.toHaveBeenCalled();
+    });
+
     it('deve validar congregacao ao atualizar congregationId', async () => {
       const existing = buildUserRaw();
       const newCongId = 'c2c2c2c2-0000-0000-0000-000000000002';
@@ -527,9 +562,14 @@ describe('UsersService', () => {
       // ensureEmailUnique
       prismaMock.user.findUnique.mockResolvedValueOnce(conflict);
 
+      const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
       await expect(service.update(USER_ID, { email: 'outro@example.com' }, buildCaller())).rejects.toThrow(
         ConflictException,
       );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('userId=outro-id'));
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('outro@example.com');
+      warnSpy.mockRestore();
     });
 
     it('deve lancar UnprocessableEntityException quando congregacao nao pertence ao circuito', async () => {
@@ -573,8 +613,9 @@ describe('UsersService', () => {
 
       expect(prismaMock.user.update).toHaveBeenCalledWith({
         where: { id: USER_ID },
-        data: { isActive: false },
+        data: { isActive: false, sessionVersion: { increment: 1 } },
       });
+      expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
     });
 
     it('deve lancar NotFoundException quando usuario nao existe', async () => {

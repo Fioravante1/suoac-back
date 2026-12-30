@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import { BadRequestException, ConflictException, GoneException, HttpException } from '@nestjs/common';
+import { BadRequestException, ConflictException, GoneException, HttpException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
@@ -13,6 +13,7 @@ import { CIRCUIT_SIGNUP } from './circuit-signup.constants';
 import { CircuitSignupService } from './circuit-signup.service';
 import type { ConfirmCircuitSignupDto } from './dto/confirm-circuit-signup.dto';
 import type { CreateCircuitSignupDto } from './dto/create-circuit-signup.dto';
+import { LoginThrottleService } from './login-throttle.service';
 
 // ── Types ────────────────────────────────────────────────────────
 interface PrismaSignupRow {
@@ -33,6 +34,7 @@ const CONGREGATION_ID = 'g1g2g3g4-0000-0000-0000-000000000001';
 const USER_ID = 'u1u2u3u4-0000-0000-0000-000000000001';
 const EMAIL = 'joao@example.com';
 const CODE = '042137';
+const LOG_KEY = 'abc123def456';
 const PASSWORD_HASH = '$argon2id$v=19$m=65536,t=3,p=1$fake$hash';
 
 // ── Helpers ──────────────────────────────────────────────────────
@@ -152,6 +154,7 @@ describe('CircuitSignupService', () => {
         { provide: EmailSender, useValue: emailSenderMock },
         { provide: AuthService, useValue: authServiceMock },
         { provide: AuditLogService, useValue: auditLogMock },
+        { provide: LoginThrottleService, useValue: { logKeyFor: (): string => LOG_KEY } },
         { provide: ConfigService, useValue: configMock },
       ],
     }).compile();
@@ -175,6 +178,55 @@ describe('CircuitSignupService', () => {
   });
 
   // ── requestSignup ──────────────────────────────────────────────
+  describe('logs sem e-mail', () => {
+    let warnSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      warnSpy.mockRestore();
+    });
+
+    it('deve identificar pela chave o autocadastro recusado por conflito', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(buildCreatedUser() as never);
+
+      await expect(service.requestSignup(buildDto())).rejects.toThrow(ConflictException);
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`chave=${LOG_KEY}`));
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(EMAIL);
+    });
+
+    it('deve identificar pela chave o limite de solicitações atingido', async () => {
+      prismaMock.circuitSignupRequest.count.mockResolvedValue(CIRCUIT_SIGNUP.RATE_LIMIT_DEFAULT_MAX);
+
+      await expect(service.requestSignup(buildDto())).rejects.toThrow(HttpException);
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`chave=${LOG_KEY}`));
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(EMAIL);
+    });
+
+    it('deve identificar pela chave a confirmação sem rascunho', async () => {
+      prismaMock.circuitSignupRequest.findFirst.mockResolvedValue(null);
+
+      await expect(service.confirmSignup(confirmDto())).rejects.toThrow(BadRequestException);
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`chave=${LOG_KEY}`));
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(EMAIL);
+    });
+
+    it('deve identificar pelo id do rascunho o código incorreto', async () => {
+      prismaMock.circuitSignupRequest.findFirst.mockResolvedValue(buildSignupRow() as never);
+      prismaMock.circuitSignupRequest.updateMany.mockResolvedValue({ count: 1 });
+
+      await expect(service.confirmSignup(confirmDto({ code: '999999' }))).rejects.toThrow(BadRequestException);
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`requestId=${REQUEST_ID}`));
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(EMAIL);
+    });
+  });
+
   describe('requestSignup', () => {
     it('deve guardar o rascunho e enviar o código quando nada está em uso', async () => {
       await service.requestSignup(buildDto());

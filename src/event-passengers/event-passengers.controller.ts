@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -40,6 +41,7 @@ export class EventPassengersController {
   ) {}
 
   @Post('events/:eventId/passengers')
+  @AnyRole()
   @HttpCode(HttpStatus.CREATED)
   async create(
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -50,6 +52,7 @@ export class EventPassengersController {
   }
 
   @Get('events/:eventId/passengers')
+  @AnyRole()
   async findByEvent(
     @Param('eventId', ParseUUIDPipe) eventId: string,
     @Query() query: EventPassengerQueryDto,
@@ -59,6 +62,7 @@ export class EventPassengersController {
   }
 
   @Get('circuits/:circuitId/events/:eventId/passengers/export.pdf')
+  @AnyRole()
   async exportPdf(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -86,6 +90,7 @@ export class EventPassengersController {
   }
 
   @Get('circuits/:circuitId/events/:eventId/passengers/export.xlsx')
+  @AnyRole()
   async exportXlsx(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -113,6 +118,7 @@ export class EventPassengersController {
   }
 
   @Get('event-passengers/:id')
+  @AnyRole()
   async findOne(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: JwtPayload,
@@ -121,6 +127,7 @@ export class EventPassengersController {
   }
 
   @Patch('event-passengers/:id/days')
+  @AnyRole()
   async updateDays(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateEventPassengerDaysDto,
@@ -142,6 +149,7 @@ export class EventPassengersController {
   }
 
   @Delete('event-passengers/:id')
+  @AnyRole()
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<void> {
     return this.eventPassengersService.remove(id, user);

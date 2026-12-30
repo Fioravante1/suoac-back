@@ -1,5 +1,6 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ANY_ROLE_KEY } from '../auth/decorators/any-role.decorator';
 import { ROLES_KEY } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { UsersController } from './users.controller';
@@ -233,6 +234,7 @@ describe('UsersController', () => {
     );
 
     it.each(['findMe', 'updateMe'] as const)('não restringe %s: os quatro papéis usam o próprio perfil', (method) => {
+      expect(Reflect.getMetadata(ANY_ROLE_KEY, UsersController.prototype[method])).toBe(true);
       expect(Reflect.getMetadata(ROLES_KEY, UsersController.prototype[method])).toBeUndefined();
     });
   });

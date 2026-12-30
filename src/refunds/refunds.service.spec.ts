@@ -526,10 +526,17 @@ describe('RefundsService', () => {
         event: { circuitId: CIRCUIT_ID, status: EventStatus.CANCELLED },
       });
 
-      await service.remove(REFUND_ID, congACoordinator);
+      await service.remove(REFUND_ID, circuitCoordinator);
 
       expect(prismaClient.refund.delete).toHaveBeenCalledWith({ where: { id: REFUND_ID } });
       expect(prismaClient.auditLog.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('recusa papel de congregação, mesmo na própria, sem consultar nem apagar', async () => {
+      await expect(service.remove(REFUND_ID, congACoordinator)).rejects.toThrow(ForbiddenException);
+
+      expect(prismaClient.refund.findUnique).not.toHaveBeenCalled();
+      expect(prismaClient.refund.delete).not.toHaveBeenCalled();
     });
 
     it('lança 404 quando devolução não existe', async () => {
@@ -538,7 +545,7 @@ describe('RefundsService', () => {
       await expect(service.remove(REFUND_ID, circuitCoordinator)).rejects.toThrow(NotFoundException);
     });
 
-    it('recusa remoção de outro circuito ou outra congregação com 403 e evento aberto com 422', async () => {
+    it('recusa remoção de outro circuito com 403 e evento aberto com 422', async () => {
       prismaClient.refund.findUnique.mockResolvedValueOnce({
         id: REFUND_ID,
         eventId: EVENT_ID,
@@ -554,18 +561,6 @@ describe('RefundsService', () => {
       prismaClient.refund.findUnique.mockResolvedValueOnce({
         id: REFUND_ID,
         eventId: EVENT_ID,
-        congregationId: CONG_B_ID,
-        amount: decimal(50),
-        refundedAt: new Date('2026-10-10T12:00:00.000Z'),
-        observations: null,
-        event: { circuitId: CIRCUIT_ID, status: EventStatus.CANCELLED },
-      });
-
-      await expect(service.remove(REFUND_ID, congACoordinator)).rejects.toThrow(ForbiddenException);
-
-      prismaClient.refund.findUnique.mockResolvedValueOnce({
-        id: REFUND_ID,
-        eventId: EVENT_ID,
         congregationId: CONG_A_ID,
         amount: decimal(50),
         refundedAt: new Date('2026-10-10T12:00:00.000Z'),
@@ -573,7 +568,7 @@ describe('RefundsService', () => {
         event: { circuitId: CIRCUIT_ID, status: EventStatus.OPEN },
       });
 
-      await expect(service.remove(REFUND_ID, congACoordinator)).rejects.toThrow(UnprocessableEntityException);
+      await expect(service.remove(REFUND_ID, circuitCoordinator)).rejects.toThrow(UnprocessableEntityException);
     });
   });
 

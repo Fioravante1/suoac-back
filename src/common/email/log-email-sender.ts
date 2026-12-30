@@ -13,9 +13,7 @@ export class LogEmailSender extends EmailSender {
   private readonly logger = new Logger(LogEmailSender.name);
 
   async send(message: EmailMessage): Promise<void> {
-    this.logger.log(
-      `E-mail não enviado (ambiente de desenvolvimento) — to="${message.to}" subject="${message.subject}"`,
-    );
+    this.logger.log(`E-mail não enviado (ambiente de desenvolvimento) — subject="${message.subject}"`);
     this.logger.debug(message.text);
     return Promise.resolve();
   }
