@@ -55,6 +55,7 @@ o que vale igual no backend e no frontend. **Não edite esses arquivos aqui** �
 | `jira.md` | sempre — rastreamento obrigatório de cards no projeto `SUC` |
 | `branches-e-prs.md` | sempre — nome de branch, template de PR e regra de só commitar quando pedido explicitamente |
 | `commits.md` | sempre — Conventional Commits em português, organização por significado, sem trailer de IA |
+| `segredos.md` | sempre — senha e segredo só do ambiente, sem valor reserva; o que entra no Git é público |
 | `idioma-do-codigo.md` | `**/*.{ts,tsx}`, `**/*.{js,mjs,cjs}`, `prisma/schema.prisma` — identificadores em inglês, textos humanos em português |
 | `aninhamento-e-ternarios.md` | `**/*.{ts,tsx}` — early returns obrigatórios, proibido `if` ou ternário aninhado |
 | `lacos-e-iteracao.md` | `**/*.{ts,tsx}` — métodos de array/string e regex no lugar de `while` com contador |
