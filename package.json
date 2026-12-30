@@ -18,6 +18,8 @@
     "start:prod": "node dist/main",
     "lint": "eslint \"{src,apps,libs,test,prisma}/**/*.ts\"",
     "lint:fix": "eslint \"{src,apps,libs,test,prisma}/**/*.ts\" --fix",
+    "openapi:export": "npm run build && node dist/common/openapi/export-openapi.js",
+    "openapi:check": "npm run build && node dist/common/openapi/export-openapi.js --check",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",

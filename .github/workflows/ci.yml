@@ -42,6 +42,10 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Acusa rota, DTO ou resposta que mudou sem o contrato (docs/openapi.json) ser exportado de novo.
+      - name: Check OpenAPI contract
+        run: npm run openapi:check
+
   e2e:
     name: E2E Tests
     runs-on: ubuntu-latest
