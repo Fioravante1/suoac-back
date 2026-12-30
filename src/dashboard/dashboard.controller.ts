@@ -1,6 +1,7 @@
 import { Controller, Get, Param, ParseUUIDPipe, Query, Res } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -21,6 +22,7 @@ export class DashboardController {
   ) {}
 
   @Get('events/:eventId/dashboard')
+  @AnyRole()
   async getDashboard(
     @Param('eventId', ParseUUIDPipe) eventId: string,
     @Query() query: DashboardQueryDto,
@@ -40,6 +42,7 @@ export class DashboardController {
   }
 
   @Get('events/:eventId/financial-summary')
+  @AnyRole()
   async getFinancialSummary(
     @Param('eventId', ParseUUIDPipe) eventId: string,
     @CurrentUser() user: JwtPayload,
@@ -48,6 +51,7 @@ export class DashboardController {
   }
 
   @Get('circuits/:circuitId/events/:eventId/financial-summary/export')
+  @AnyRole()
   async exportFinancialSummary(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
     @Param('eventId', ParseUUIDPipe) eventId: string,

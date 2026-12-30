@@ -20,8 +20,9 @@ As duas primeiras dizem de quem é o dado. Só a terceira diz o que a pessoa pod
 
 ### Papel: controller e service
 
-- **Declare o papel no controller** com `@Roles(...)`. Sem o decorator, o `RolesGuard` aceita qualquer
-  usuário autenticado; rota aberta aos quatro papéis é decisão, não esquecimento.
+- **Declare a política em toda rota:** `@Roles(...)`, `@AnyRole()` ou `@Public()`. Sem ela, o `RolesGuard`
+  responde `403` a todos e o teste de política falha. Rota aberta aos quatro papéis é decisão, com motivo
+  no PR, e não um jeito de fazer o teste passar.
 - **Repita a conferência no service** (`src/common/authorization/role-policy.util.ts`), antes de ler ou
   gravar: `checkCircuitRole(user, 'alterar o circuito')`. O service também é chamado fora daquela
   rota, e o decorator pode se perder numa refatoração.
@@ -113,6 +114,7 @@ async findOne(@Param('id') id: string, @CurrentUser('circuitId') circuitId: stri
 - **Endpoints diretos por ID devem carregar o recurso antes de autorizar:** em rotas como `/passengers/:id`, `/events/:id` e `/event-passengers/:id`, busque o registro com seus relacionamentos mínimos, depois aplique `checkCircuitOwnership()` e, quando aplicavel, `checkCongregationPermission()`.
 - **Roles de congregacao exigem `congregationId` valido:** antes de filtrar por congregacao do usuario, verifique explicitamente se `user.congregationId` nao e `null`. Nao use non-null assertion (`user.congregationId!`) como mecanismo de autorizacao.
 - **Teste toda rota de escrita com os quatro papéis**, incluindo os que devem receber `403`, e confira que nada mudou no banco. Teste feito só com o papel que tem acesso passa mesmo quando a restrição não existe.
+- **Inclua a rota nova na matriz de papel e isolamento, no mesmo PR** (`test/access-matrix/routes.ts`): os quatro papéis, cada id do caminho com recurso de outro circuito e de outra congregação, e cada id do corpo ou da consulta com dono errado. Ver `testes.md`.
 - **Testes de isolamento sao obrigatorios:** toda rota que mistura `:circuitId` com filtros opcionais por congregacao/evento/passageiro deve ter teste negando recurso de outro circuito e teste negando role de congregacao sem permissao.
 
 ---

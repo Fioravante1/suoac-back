@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ANY_ROLE_KEY } from '../auth/decorators/any-role.decorator';
 import { ROLES_KEY } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CircuitsController } from './circuits.controller';
@@ -67,6 +68,7 @@ describe('CircuitsController', () => {
     });
 
     it('não deve restringir por papel: os quatro papéis leem o próprio circuito', () => {
+      expect(Reflect.getMetadata(ANY_ROLE_KEY, CircuitsController.prototype.findOwn)).toBe(true);
       expect(Reflect.getMetadata(ROLES_KEY, CircuitsController.prototype.findOwn)).toBeUndefined();
     });
   });

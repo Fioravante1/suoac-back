@@ -3,6 +3,7 @@ import { ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@n
 import { AuthService } from './auth.service';
 import { CircuitSignupService } from './circuit-signup.service';
 import { AllowWhilePasswordChange } from './decorators/allow-while-password-change.decorator';
+import { AnyRole } from './decorators/any-role.decorator';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { Public } from './decorators/public.decorator';
 import { ChangePasswordDto } from './dto/change-password.dto';
@@ -51,6 +52,7 @@ export class AuthController {
 
   @AllowWhilePasswordChange()
   @Post('logout')
+  @AnyRole()
   @HttpCode(HttpStatus.NO_CONTENT)
   async logout(@CurrentUser('sub') userId: string, @CurrentUser('sid') sessionId?: string): Promise<void> {
     return this.authService.logout(userId, sessionId);
@@ -58,6 +60,7 @@ export class AuthController {
 
   @AllowWhilePasswordChange()
   @Post('change-password')
+  @AnyRole()
   @HttpCode(HttpStatus.OK)
   async changePassword(
     @CurrentUser('sub') userId: string,
@@ -73,6 +76,7 @@ export class AuthController {
    * conectados e tentativas restantes antes do bloqueio.
    */
   @Get('password-change-context')
+  @AnyRole()
   async getPasswordChangeContext(
     @CurrentUser('sub') userId: string,
     @CurrentUser('sid') sessionId?: string,

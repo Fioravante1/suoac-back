@@ -12,6 +12,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiForbiddenResponse, ApiTags, ApiUnprocessableEntityResponse } from '@nestjs/swagger';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -55,11 +56,13 @@ export class UsersController {
   }
 
   @Get('users/me')
+  @AnyRole()
   async findMe(@CurrentUser() user: JwtPayload): Promise<UserResponse> {
     return this.usersService.findMe(user);
   }
 
   @Patch('users/me')
+  @AnyRole()
   async updateMe(@Body() dto: UpdateMyProfileDto, @CurrentUser() user: JwtPayload): Promise<UserResponse> {
     return this.usersService.updateMe(dto, user);
   }

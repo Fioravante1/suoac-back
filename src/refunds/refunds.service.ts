@@ -10,6 +10,7 @@ import { AuditLogService } from '../audit-log/audit-log.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership, checkCongregationPermission } from '../common/authorization/circuit-ownership.util';
 import { resolveCongregationScope } from '../common/authorization/congregation-scope.util';
+import { checkCircuitRole } from '../common/authorization/role-policy.util';
 import { PDF_CONTENT_TYPE, XLSX_CONTENT_TYPE } from '../common/export/export.constants';
 import type { ExportFileResult } from '../common/export/financial-export.interface';
 import {
@@ -195,7 +196,10 @@ export class RefundsService {
     return this.toResponse(created);
   }
 
+  /** Só o circuito estorna: a congregação recebe o dinheiro e não apaga o próprio lançamento. */
   async remove(id: string, user: JwtPayload): Promise<void> {
+    checkCircuitRole(user, 'estornar devoluções');
+
     const refund = await this.prisma.client.refund.findUnique({
       where: { id },
       include: { event: { select: { circuitId: true, status: true } } },
@@ -206,7 +210,6 @@ export class RefundsService {
     }
 
     checkCircuitOwnership(user, refund.event.circuitId);
-    checkCongregationPermission(user, refund.congregationId, 'devoluções');
     this.ensureEventCancelled(refund.event.status);
 
     await this.prisma.client.$transaction(async (tx: Prisma.TransactionClient) => {

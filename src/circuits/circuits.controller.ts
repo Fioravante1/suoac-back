@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, ParseUUIDPipe, Patch } from '@nestjs/comm
 import { ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../auth/decorators/roles.decorator';
 import type { CircuitSummaryResponse } from './interfaces/circuit-summary-response.interface';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CircuitsService } from './circuits.service';
@@ -14,6 +15,7 @@ export class CircuitsController {
   constructor(private readonly circuitsService: CircuitsService) {}
 
   @Get('me')
+  @AnyRole()
   @ApiOkResponse({
     description:
       'Circuito do usuário, com a contagem de congregações ativas e os assistentes ativos (vazio para papéis da congregação)',
@@ -66,6 +68,7 @@ export class CircuitsController {
   }
 
   @Get(':id')
+  @AnyRole()
   async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<CircuitResponse> {
     return this.circuitsService.findOne(id, user);
   }

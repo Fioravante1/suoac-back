@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CreatePaymentDto } from './dto/create-payment.dto';
@@ -29,6 +30,7 @@ export class PaymentsController {
   constructor(private readonly paymentsService: PaymentsService) {}
 
   @Post('event-passengers/:eventPassengerId/payments')
+  @AnyRole()
   @HttpCode(HttpStatus.CREATED)
   async create(
     @Param('eventPassengerId', ParseUUIDPipe) eventPassengerId: string,
@@ -39,6 +41,7 @@ export class PaymentsController {
   }
 
   @Get('event-passengers/:eventPassengerId/payments')
+  @AnyRole()
   async findByEventPassenger(
     @Param('eventPassengerId', ParseUUIDPipe) eventPassengerId: string,
     @CurrentUser() user: JwtPayload,
@@ -47,6 +50,7 @@ export class PaymentsController {
   }
 
   @Get('events/:eventId/payments')
+  @AnyRole()
   async findByEvent(
     @Param('eventId', ParseUUIDPipe) eventId: string,
     @CurrentUser() user: JwtPayload,
@@ -56,6 +60,7 @@ export class PaymentsController {
   }
 
   @Get('circuits/:circuitId/events/:eventId/payments/export')
+  @AnyRole()
   async exportPayments(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -72,6 +77,7 @@ export class PaymentsController {
   }
 
   @Get('circuits/:circuitId/events/:eventId/payments/receipt.pdf')
+  @AnyRole()
   async generateReceipt(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -91,6 +97,7 @@ export class PaymentsController {
   }
 
   @Delete('payments/:id')
+  @AnyRole()
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<void> {
     return this.paymentsService.remove(id, user);
