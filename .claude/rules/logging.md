@@ -36,14 +36,35 @@ Os seguintes caminhos são automaticamente censurados como `[REDACTED]` nos logs
 - `rg`, `cpf` (top-level)
 - `*.rg`, `*.cpf` (nested)
 
-A URL da requisição é gravada **sem a query string**: as buscas de passageiros levam nome e RG nela, e a
-redaction não alcança texto dentro da URL.
+**A redaction do Pino só alcança propriedade de objeto.** Texto dentro da URL, da mensagem ou da pilha de um erro
+passa inteiro por ela. O que cobre esse texto está em `src/common/logger/log-redaction.util.ts`:
+
+- `redactRequestUrl()`: a URL é gravada **sem a query string**, onde as buscas levam nome e RG, e com `[REDACTED]`
+  no lugar do token de `/invitations/:token`.
+- `redactLogLine()`: última barreira, sobre a linha já serializada. Mascara e-mail e token de convite que venham em
+  mensagem ou erro de terceiros (Prisma, provedor de e-mail). **Não** cobre nome, telefone nem RG, e não autoriza
+  escrever o dado na mensagem.
 
 ### Request ID (Correlation)
 
 Cada request recebe um ID único (`X-Request-ID` do header ou `crypto.randomUUID()`) disponível em todos os logs daquele request.
 
 ### Regras
+
+- **Registre ids, nunca e-mail, telefone, nome de pessoa, RG ou token.** Com usuário, `userId`; com linha gravada, o id dela
+  (`requestId`, `invitationId`).
+- **Sem usuário nem id, use `LoginThrottleService.logKeyFor(email)`**: um HMAC curto com chave derivada do
+  `PASSWORD_PEPPER`. Hash simples de e-mail não serve, porque se confere por tentativa.
+- **Não suponha que a redaction do Pino alcança texto dentro da URL ou da mensagem.** Rota nova com dado sensível no
+  caminho não pode existir (ver `api-rest.md`).
+
+```ts
+// Errado: o e-mail vai inteiro na mensagem
+this.logger.warn(`Limite atingido — email="${email}"`);
+
+// Correto
+this.logger.warn(`Limite atingido — chave=${this.loginThrottle.logKeyFor(email)}`);
+```
 
 - **Nunca use `console.log`**: Sempre use o logger do NestJS (`Logger` de `@nestjs/common`) ou `PinoLogger` de `nestjs-pino`.
 - **Não logar dados sensíveis**: A redaction cuida dos caminhos configurados, mas evite logar payloads completos de request/response.
@@ -58,5 +79,5 @@ Adicione logs nos services usando `Logger` do `@nestjs/common` (`private readonl
 - `warn` — Violações de regra de negócio: not-found (404), conflitos de unicidade (409), operações destrutivas (hard-delete).
 - `error` — Falhas inesperadas (erros de infra, exceções não tratadas).
 - **Não logar em controllers** — são anêmicos; o `pino-http` já cobre request/response automaticamente.
-- **Não logar payloads completos** — apenas IDs e metadados relevantes (name, code, circuitId). A redaction do Pino cuida de campos sensíveis.
+- **Não logar payloads completos** — apenas IDs e metadados relevantes (code, circuitId, nome de circuito ou de congregação; nunca nome de pessoa). A redaction do Pino cuida de campos sensíveis.
 - **Nunca usar `console.log`** — sempre `this.logger.log()`, `this.logger.warn()`, etc.

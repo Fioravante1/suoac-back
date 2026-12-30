@@ -66,7 +66,7 @@ export class UsersService {
       },
     });
 
-    this.logger.log(`Usuario criado — id=${user.id}, email="${user.email}", role=${user.role}, circuitId=${circuitId}`);
+    this.logger.log(`Usuario criado — id=${user.id}, role=${user.role}, circuitId=${circuitId}`);
 
     void this.auditLogService
       .log('CREATE', 'User', user.id, caller.sub, {
@@ -389,7 +389,7 @@ export class UsersService {
     });
 
     if (existing && existing.id !== excludeId) {
-      this.logger.warn(`Conflito ao criar/atualizar usuario — email duplicado: ${email}`);
+      this.logger.warn(`Conflito ao criar/atualizar usuario — email duplicado — userId=${existing.id}`);
       throw new ConflictException('Ja existe um usuario com este email');
     }
   }

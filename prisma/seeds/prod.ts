@@ -33,7 +33,7 @@ export async function seedProd(
   // senha provisória; regravar o papel devolveria acesso a quem já o perdeu.
   const existingAdmin = await prisma.user.findUnique({ where: { email }, select: { id: true } });
   if (existingAdmin) {
-    console.log(`  Admin already exists, left unchanged: ${email}`);
+    console.log(`  Admin already exists, left unchanged: ${existingAdmin.id}`);
     return;
   }
 
@@ -48,7 +48,7 @@ export async function seedProd(
       mustChangePassword: true,
     },
   });
-  console.log(`  Admin created: ${admin.name} (${admin.email}), password change required on first access`);
+  console.log(`  Admin created: ${admin.id}, password change required on first access`);
 
   console.log('\nProd seed completed: 1 admin created');
 }

@@ -53,6 +53,20 @@ describe('LoginThrottleService', () => {
     await expect(buildService(undefined)).rejects.toThrow('PASSWORD_PEPPER environment variable is not set');
   });
 
+  it('deve identificar o e-mail no log por um trecho curto do HMAC, igual para qualquer grafia', () => {
+    const key = service.logKeyFor(EMAIL);
+
+    expect(key).toMatch(/^[0-9a-f]{12}$/);
+    expect(service.logKeyFor(' JOAO@Example.com ')).toBe(key);
+    expect(service.logKeyFor('maria@example.com')).not.toBe(key);
+  });
+
+  it('deve depender do segredo do ambiente, para a chave do log não ser conferível por tentativa', async () => {
+    const other = await buildService('outro-pepper-de-teste-com-mais-de-32-caracteres');
+
+    expect(other.logKeyFor(EMAIL)).not.toBe(service.logKeyFor(EMAIL));
+  });
+
   it('deve manter a espera crescente e o teto menor que o tempo que zera a contagem', () => {
     const waits: readonly number[] = LOGIN_THROTTLE.WAIT_SECONDS_BY_FAILURE;
 

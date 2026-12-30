@@ -93,7 +93,8 @@ export class PasswordResetService {
 
       if (!user || !user.isActive) {
         await tx.passwordResetRequest.create({ data: { email } });
-        this.logger.debug(`Solicitação de recuperação para e-mail sem conta elegível — email="${email}"`);
+        const subject = user ? `userId=${user.id}` : `chave=${this.loginThrottle.logKeyFor(email)}`;
+        this.logger.debug(`Solicitação de recuperação sem conta elegível — ${subject}`);
         return null;
       }
 
@@ -230,7 +231,7 @@ export class PasswordResetService {
       return;
     }
 
-    this.logger.warn(`Limite de solicitações de recuperação atingido — email="${email}"`);
+    this.logger.warn(`Limite de solicitações de recuperação atingido — chave=${this.loginThrottle.logKeyFor(email)}`);
 
     // O Nest não traz exceção para 429. O corpo é montado à mão para seguir o
     // formato de erro do projeto; sem isso o campo `error` sairia como

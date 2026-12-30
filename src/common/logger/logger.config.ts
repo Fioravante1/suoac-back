@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'http';
 import * as crypto from 'crypto';
 import type { Params } from 'nestjs-pino';
+import { redactLogLine, redactRequestUrl } from './log-redaction.util';
 
 const HEALTHCHECK_PATHS = ['/health', '/ready'];
 
@@ -70,6 +71,8 @@ export function getLoggerConfig(): Params {
         ],
         censor: '[REDACTED]',
       },
+      // O `redact` só alcança propriedades; isto cobre o texto de mensagens e de erros.
+      hooks: { streamWrite: redactLogLine },
       genReqId: (req: IncomingMessage): string => {
         const existing = req.headers['x-request-id'];
         if (typeof existing === 'string' && existing.length > 0) {
@@ -81,8 +84,8 @@ export function getLoggerConfig(): Params {
         req: (req: { id?: string; method?: string; url?: string }) => ({
           id: req.id,
           method: req.method,
-          // Sem a query string: as buscas de passageiros levam nome e RG nela.
-          url: req.url?.split('?')[0],
+          // Sem a query string (nome e RG das buscas) e sem o token de convite, que vai no caminho.
+          url: req.url === undefined ? undefined : redactRequestUrl(req.url),
         }),
         res: (res: { statusCode?: number }) => ({
           statusCode: res.statusCode,

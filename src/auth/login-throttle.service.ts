@@ -10,6 +10,8 @@ import { LOGIN_THROTTLE, LOGIN_THROTTLED_CODE } from './login-throttle.constants
 /** Finalidade da chave derivada: outro uso do mesmo segredo raiz teria outro rótulo e outra chave. */
 const KEY_PURPOSE = 'suoac:login-throttle:v1';
 const KEY_LENGTH = 32;
+/** Começo do HMAC que vai ao log: basta para ligar linhas do mesmo e-mail. */
+const LOG_KEY_LENGTH = 12;
 
 /**
  * Contém erros repetidos de senha contra uma mesma conta, venham de quantos endereços vierem (SUC-177).
@@ -70,9 +72,14 @@ export class LoginThrottleService {
     }
 
     const retryAfterSeconds = await this.remainingSeconds(keyHash, now);
-    this.logger.warn(`Login em espera por excesso de erros — chave=${keyHash.slice(0, 12)}`);
+    this.logger.warn(`Login em espera por excesso de erros — chave=${keyHash.slice(0, LOG_KEY_LENGTH)}`);
 
     throw this.throttledException(retryAfterSeconds);
+  }
+
+  /** Identifica o e-mail no log quando não há usuário: HMAC curto, que sem a chave não se confere por tentativa. */
+  logKeyFor(email: string): string {
+    return this.hashEmail(email).slice(0, LOG_KEY_LENGTH);
   }
 
   /** Zera a contagem. Devolve a operação do Prisma, para caber também numa transação em lote. */
