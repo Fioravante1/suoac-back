@@ -241,7 +241,7 @@ build da imagem.
 Fora do Coolify, usadas apenas pelos seeds, sem valor reserva (ausentes ou vazias, o seed falha antes de gravar):
 
 - `ADMIN_EMAIL` e `ADMIN_PASSWORD` — produção (`npm run db:seed:prod`). Criam o primeiro coordenador, com troca de senha obrigatória no primeiro acesso. Se a conta já existe, o seed não a altera.
-- `STAGING_SEED_PASSWORD` — staging (`npm run db:seed:staging`). Senha provisória de todas as contas do seed, com troca obrigatória. Rodar de novo **redefine a senha dessas contas e encerra as sessões delas**.
+- `STAGING_SEED_PASSWORD` — staging (`npm run db:seed:staging`). Senha provisória de todas as contas do seed, com troca obrigatória. Rodar de novo **redefine a senha dessas contas e encerra as sessões delas**. O `scripts/create-staging-test-users.ts` usa a mesma variável.
 
 A relação completa de variáveis, com comentários explicando cada uma, está no `.env.example`. Os arquivos por ambiente (`.env`, `.env.test`, `.env.staging`, `.env.production`) são locais e git-ignored: servem para rodar CLI e scripts contra cada banco, e **não** reproduzem os segredos que vivem no Coolify.
 
