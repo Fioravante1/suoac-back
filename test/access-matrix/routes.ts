@@ -628,10 +628,9 @@ export const ROUTE_CASES: readonly RouteCase[] = [
   },
   {
     route: 'DELETE /refunds/:id',
-    access: EVERY_ROLE,
+    access: CIRCUIT_ROLES,
     params: { id: OWN.ownRefund },
     otherCircuit: swapId(FOREIGN.ownRefund),
-    otherCongregation: swapId(OWN.siblingRefund),
   },
 
   // ── Despesas ───────────────────────────────────────────────────

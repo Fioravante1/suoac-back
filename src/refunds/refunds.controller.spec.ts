@@ -59,7 +59,7 @@ describe('RefundsController', () => {
     controller = moduleRef.get(RefundsController);
   });
 
-  it.each(['getSummary', 'exportSummary', 'findByEvent', 'create', 'remove'] as const)(
+  it.each(['getSummary', 'exportSummary', 'findByEvent', 'create'] as const)(
     'deve abrir %s aos quatro papéis: o recorte por congregação é do service',
     (method) => {
       expect(resolveAccessPolicy(new Reflector(), RefundsController.prototype[method], RefundsController)).toEqual({
@@ -67,6 +67,13 @@ describe('RefundsController', () => {
       });
     },
   );
+
+  it('deve deixar o estorno só para o circuito', () => {
+    expect(resolveAccessPolicy(new Reflector(), RefundsController.prototype.remove, RefundsController)).toEqual({
+      kind: 'ROLES',
+      roles: ['CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT'],
+    });
+  });
 
   it('deve propagar a recusa do service', async () => {
     service.getSummary.mockRejectedValue(new ForbiddenException());

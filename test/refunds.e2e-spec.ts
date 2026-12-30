@@ -276,6 +276,13 @@ describe('Devoluções de evento cancelado (e2e)', () => {
       .delete(`/refunds/${createdId}`)
       .set('Authorization', `Bearer ${otherCircuitToken}`)
       .expect(403);
+
+    // A congregação registra a própria devolução, mas não a estorna.
+    await request(ctx.app.getHttpServer())
+      .delete(`/refunds/${createdId}`)
+      .set('Authorization', `Bearer ${congAToken}`)
+      .expect(403);
+    expect(await ctx.prisma.refund.count({ where: { id: createdId } })).toBe(1);
   });
 
   it('exporta lista de devoluções em XLSX e PDF', async () => {

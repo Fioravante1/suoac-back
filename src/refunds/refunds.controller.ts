@@ -11,10 +11,11 @@ import {
   Query,
   Res,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiForbiddenResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
 import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Roles } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CreateRefundDto } from './dto/create-refund.dto';
 import { ExportRefundsQueryDto } from './dto/export-refunds-query.dto';
@@ -78,9 +79,10 @@ export class RefundsController {
   }
 
   @Delete('refunds/:id')
-  @AnyRole()
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Estornar/remover um lançamento de devolução' })
+  @ApiForbiddenResponse({ description: 'Papel de congregação ou outro circuito.' })
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<void> {
     return this.refundsService.remove(id, user);
   }
