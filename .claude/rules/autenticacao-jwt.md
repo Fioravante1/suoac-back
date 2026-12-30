@@ -25,7 +25,7 @@ paths:
    - Rotas publicas: decorar com `@Public()` para skip (ex: `/auth/login`, `/auth/refresh`)
 2. **`RolesGuard`** — Verifica role do usuario.
    - Usar `@Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')` no controller/handler
-   - Sem `@Roles()` definido → permite qualquer usuario autenticado
+   - Sem `@Roles()` definido → permite qualquer usuario autenticado. Rota de escrita declara o papel, salvo a que é aberta aos quatro de propósito, como `PATCH /users/me`, e o confere de novo no service (ver `autorizacao-por-circuito.md`)
 3. **`CircuitOwnershipGuard`** — Verifica ownership do circuito em rotas com `:circuitId` no path.
    - Ver `.claude/rules/autorizacao-por-circuito.md` para detalhes
 

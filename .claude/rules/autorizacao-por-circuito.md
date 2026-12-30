@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: Quando criar ou editar services (src/**/*.service.ts), guards (src/**/*.guard.ts), controllers (src/**/*.controller.ts) ou src/common/authorization/** (isolamento multi-tenant por circuito)
+description: Quando criar ou editar services (src/**/*.service.ts), guards (src/**/*.guard.ts), controllers (src/**/*.controller.ts) ou src/common/authorization/** (isolamento multi-tenant por circuito e permissão por papel)
 paths:
   - "src/**/*.service.ts"
   - "src/**/*.guard.ts"
@@ -8,9 +8,63 @@ paths:
   - "src/common/authorization/**"
 ---
 
-# Autorizacao por circuito (circuit ownership)
+# Autorizacao por circuito e por papel
 
-O projeto implementa isolamento multi-tenant por circuito em duas camadas complementares.
+Toda rota de escrita responde a **três perguntas**, e uma não substitui a outra:
+
+1. O recurso é do **mesmo circuito** de quem chama? → `checkCircuitOwnership()`
+2. Para papel de congregação, é da **mesma congregação**? → `checkCongregationPermission()`
+3. **Este papel pode fazer isto?** → `@Roles(...)` no controller **e** a conferência no service
+
+As duas primeiras dizem de quem é o dado. Só a terceira diz o que a pessoa pode fazer com ele.
+
+### Papel: controller e service
+
+- **Declare o papel no controller** com `@Roles(...)`. Sem o decorator, o `RolesGuard` aceita qualquer
+  usuário autenticado; rota aberta aos quatro papéis é decisão, não esquecimento.
+- **Repita a conferência no service** (`src/common/authorization/role-policy.util.ts`), antes de ler ou
+  gravar: `checkCircuitRole(user, 'alterar o circuito')`. O service também é chamado fora daquela
+  rota, e o decorator pode se perder numa refatoração.
+- **Não trate `checkCircuitOwnership` como permissão.** Os quatro papéis são do mesmo circuito e passam
+  por ele.
+
+```typescript
+// Correto — papel no controller e no service, e depois o dono do recurso
+@Patch(':id')
+@Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+async update(...) { return this.circuitsService.update(id, dto, user); }
+
+async update(id: string, dto: UpdateCircuitDto, user: JwtPayload): Promise<CircuitResponse> {
+  checkCircuitRole(user, 'alterar o circuito');
+  const existing = await this.findOne(id, user); // aqui dentro, checkCircuitOwnership
+  // ...
+}
+
+// Errado — confere só de quem é o dado: falta dizer quais papéis podem alterar
+@Patch(':id')
+async update(...) { return this.circuitsService.update(id, dto, user); }
+```
+
+### Hierarquia entre contas
+
+- `CIRCUIT_COORDINATOR` administra todas as contas do circuito. `CIRCUIT_ASSISTANT` administra todas,
+  **menos** a de `CIRCUIT_COORDINATOR`. Papéis de congregação não administram contas por estas rotas.
+- **Não aceite `role`, senha, `isActive` nem outro dado da conta de outra pessoa sem conferir a
+  hierarquia** com `checkCanManageRole(user, role)`: sobre o papel que o alvo **tem** e sobre o que ele
+  **receberia**. Criar ou promover alguém a um papel é administrar aquele papel.
+- **Ninguém altera o próprio papel, troca a própria senha nem desativa a própria conta pelas rotas de
+  administração.** `/users/me` aceita só nome e celular, e a própria senha muda em
+  `/auth/change-password`, que exige a atual.
+- **Consultar conta de outra pessoa também é do circuito:** nome e e-mail são dados pessoais. A lista e a
+  consulta por id têm a mesma restrição; cada um vê a própria conta em `/users/me`.
+- **Leia o papel do alvo e grave na mesma transação, com a conta travada** (`lockUser`). Fora dela, o
+  papel pode mudar entre a conferência e a escrita.
+- **Mudar `users.role` muda `user_congregations.role`** de todos os vínculos da conta, na mesma
+  transação: a equipe da congregação também é lida pelo vínculo.
+
+## Isolamento por circuito
+
+O isolamento multi-tenant acontece em duas camadas complementares.
 
 ### Guard Global (`CircuitOwnershipGuard`)
 - Registrado como `APP_GUARD` global (após `JwtAuthGuard` e `RolesGuard`)
@@ -54,10 +108,11 @@ async findOne(@Param('id') id: string, @CurrentUser('circuitId') circuitId: stri
 ### Regras
 - **Nunca compare `circuitId` manualmente** — use `checkCircuitOwnership()` para consistência
 - **Nunca passe strings individuais** (`userCircuitId`, `role`) — passe `user: JwtPayload` completo
-- **Exceção para `create`** — methods que criam recursos vinculados a um circuito da rota (ex: `POST /circuits/:circuitId/events`) podem usar `@CurrentUser('sub') userId: string` se necessário apenas o ID do criador, pois o guard já validou o `:circuitId`
+- **`create` não é exceção** — o guard valida o `:circuitId` da rota, mas não o papel. O service que cria também recebe `user: JwtPayload` e confere o papel; `@CurrentUser('sub')` sozinho não permite isso
 - **Filtros por recurso filho devem ser amarrados ao recurso pai:** se uma rota de circuito aceita `congregationId`, `eventId` ou outro ID em query/body, a query deve garantir pertencimento ao `circuitId` do path (ex: `where: { id: congregationId, circuitId }`) ou chamar um helper dedicado antes de listar dados.
 - **Endpoints diretos por ID devem carregar o recurso antes de autorizar:** em rotas como `/passengers/:id`, `/events/:id` e `/event-passengers/:id`, busque o registro com seus relacionamentos mínimos, depois aplique `checkCircuitOwnership()` e, quando aplicavel, `checkCongregationPermission()`.
 - **Roles de congregacao exigem `congregationId` valido:** antes de filtrar por congregacao do usuario, verifique explicitamente se `user.congregationId` nao e `null`. Nao use non-null assertion (`user.congregationId!`) como mecanismo de autorizacao.
-- **Testes de autorizacao sao obrigatorios:** toda rota que mistura `:circuitId` com filtros opcionais por congregacao/evento/passageiro deve ter teste negando recurso de outro circuito e teste negando role de congregacao sem permissao.
+- **Teste toda rota de escrita com os quatro papéis**, incluindo os que devem receber `403`, e confira que nada mudou no banco. Teste feito só com o papel que tem acesso passa mesmo quando a restrição não existe.
+- **Testes de isolamento sao obrigatorios:** toda rota que mistura `:circuitId` com filtros opcionais por congregacao/evento/passageiro deve ter teste negando recurso de outro circuito e teste negando role de congregacao sem permissao.
 
 ---

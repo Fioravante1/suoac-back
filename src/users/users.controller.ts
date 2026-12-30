@@ -11,8 +11,9 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { ApiTags } from '@nestjs/swagger';
+import { ApiForbiddenResponse, ApiTags, ApiUnprocessableEntityResponse } from '@nestjs/swagger';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Roles } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import type { PaginatedResponse } from '../common/interfaces/paginated-response.interface';
@@ -29,6 +30,11 @@ export class UsersController {
 
   @Post('circuits/:circuitId/users')
   @HttpCode(HttpStatus.CREATED)
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+  @ApiForbiddenResponse({
+    description:
+      'Papel de congregação, outro circuito, ou assistente do circuito criando conta de CIRCUIT_COORDINATOR.',
+  })
   async create(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
     @Body() dto: CreateUserDto,
@@ -38,6 +44,8 @@ export class UsersController {
   }
 
   @Get('circuits/:circuitId/users')
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+  @ApiForbiddenResponse({ description: 'Papel de congregação ou outro circuito.' })
   async findByCircuit(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
     @Query() query: PaginationQueryDto,
@@ -57,11 +65,21 @@ export class UsersController {
   }
 
   @Get('users/:id')
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+  @ApiForbiddenResponse({ description: 'Papel de congregação ou outro circuito.' })
   async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<UserResponse> {
     return this.usersService.findOne(id, user);
   }
 
   @Patch('users/:id')
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+  @ApiForbiddenResponse({
+    description:
+      'Papel de congregação, outro circuito, mudança do próprio papel ou da própria senha, ou assistente do circuito alterando conta de CIRCUIT_COORDINATOR ou atribuindo esse papel.',
+  })
+  @ApiUnprocessableEntityResponse({
+    description: 'Congregação de outro circuito, ou papel de congregação para conta sem congregação.',
+  })
   async update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateUserDto,
@@ -72,6 +90,11 @@ export class UsersController {
 
   @Delete('users/:id')
   @HttpCode(HttpStatus.NO_CONTENT)
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
+  @ApiForbiddenResponse({
+    description:
+      'Papel de congregação, outro circuito, a própria conta, ou assistente do circuito desativando conta de CIRCUIT_COORDINATOR.',
+  })
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<void> {
     return this.usersService.remove(id, user);
   }

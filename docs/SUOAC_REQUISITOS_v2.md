@@ -73,7 +73,7 @@ Facilitar o gerenciamento de inscrições, pagamentos e logística de transporte
 #### 2.1.1 Perfis de Acesso
 
 - **Coordenador do Circuito:** Visão completa do sistema, cria eventos, define prazos e valores, visualiza todas as congregações, gera relatórios gerais
-- **Assistente do Circuito:** Mesmas permissões do coordenador (perfil de backup)
+- **Assistente do Circuito:** Mesmas permissões do coordenador (perfil de backup), com as exceções descritas nas regras de negócio: não administra a conta do coordenador do circuito nem atribui esse papel (regra 12) e não altera os prazos do evento aberto (regra 13)
 - **Coordenador da Congregação:** Visão e gestão exclusiva da sua congregação
 - **Assistente da Congregação:** Mesmas permissões do coordenador da congregação
 
@@ -505,7 +505,7 @@ Permite que coordenadores e assistentes (tanto do circuito quanto das congregaç
 9. **Recálculo automático:** Qualquer alteração nos dias de um passageiro recalcula o valor (valor da passagem × dias selecionados)
 10. **Dias do evento:** Cada dia do evento tem controle independente de ocupação. Um ônibus pode estar lotado na sexta mas ter vagas no domingo
 11. **Consistência financeira:** O valor pago nunca pode exceder o valor calculado. Se os dias forem reduzidos e o valor pago for maior que o novo valor calculado, o sistema deve alertar sobre crédito/reembolso
-12. **Permissões hierárquicas:** Coordenador do circuito pode fazer tudo que o coordenador da congregação faz, mas não o contrário
+12. **Permissões hierárquicas:** Coordenador do circuito pode fazer tudo que o coordenador da congregação faz, mas não o contrário. O assistente do circuito não altera nem desativa a conta do coordenador do circuito, e não cria nem promove ninguém a esse papel. Ninguém altera o próprio papel nem desativa a própria conta
 13. **Prazos do evento:** Com o evento aberto, apenas o coordenador do circuito pode alterar o prazo de inscrição (`registrationDeadline`) e o prazo de pagamento (`paymentDeadline`). Assistentes do circuito não têm essa permissão
 14. **Gestão de ônibus — permissão:** Apenas coordenador e assistente do circuito podem criar, editar e remover ônibus e trocar passageiros de poltrona
 15. **Gestão de ônibus — granularidade:** Ônibus são vinculados a um dia do evento (EventDay), não ao evento inteiro. A composição de ônibus pode variar entre os dias

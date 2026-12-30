@@ -535,31 +535,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
-          },
-          "response": []
-        },
-        {
-          "name": "Delete Circuit",
-          "request": {
-            "method": "DELETE",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/circuits/:id",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "circuits",
-                ":id"
-              ],
-              "variable": [
-                {
-                  "key": "id",
-                  "value": "substituir-por-um-uuid-valido"
-                }
-              ]
-            }
+            },
+            "description": "Somente coordenador/assistente do circuito, no próprio circuito. 200: circuito atualizado. 400 dados inválidos; 401 sem sessão; 403 sem permissão; 404 circuito inexistente."
           },
           "response": []
         },
@@ -1411,7 +1388,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Somente coordenador/assistente do circuito, no próprio circuito. O assistente não cria conta de CIRCUIT_COORDINATOR. 201: usuário criado, com troca de senha obrigatória no primeiro acesso. 400 dados inválidos; 401 sem sessão; 403 sem permissão; 404 circuito ou congregação inexistente; 409 e-mail já cadastrado; 422 congregação de outro circuito."
           },
           "response": []
         },
@@ -1446,7 +1424,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Somente coordenador/assistente do circuito, no próprio circuito. 200: lista paginada dos usuários ativos. 400 paginação inválida; 401 sem sessão; 403 sem permissão; 404 circuito inexistente."
           },
           "response": []
         },
@@ -1470,7 +1449,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Somente coordenador/assistente do circuito, em contas do próprio circuito; a própria conta fica em /users/me. 200: usuário. 401 sem sessão; 403 sem permissão; 404 usuário inexistente."
           },
           "response": []
         },
@@ -1503,7 +1483,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Somente coordenador/assistente do circuito, em contas do próprio circuito. O assistente não altera conta de CIRCUIT_COORDINATOR nem atribui esse papel, e ninguém altera o próprio papel nem a própria senha por aqui. O papel novo vale também para os vínculos de congregação da conta. 200: usuário atualizado. 400 dados inválidos; 401 sem sessão; 403 sem permissão; 404 usuário ou congregação inexistente; 409 e-mail já cadastrado; 422 congregação de outro circuito, ou papel de congregação para conta sem congregação."
           },
           "response": []
         },
@@ -1527,7 +1508,8 @@
                   "value": "substituir-por-um-uuid-valido"
                 }
               ]
-            }
+            },
+            "description": "Desativa a conta. Somente coordenador/assistente do circuito, em contas do próprio circuito. O assistente não desativa conta de CIRCUIT_COORDINATOR, e ninguém desativa a própria conta. 204 sem corpo. 401 sem sessão; 403 sem permissão; 404 usuário inexistente."
           },
           "response": []
         }
