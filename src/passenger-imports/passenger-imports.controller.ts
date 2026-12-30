@@ -1,5 +1,6 @@
 import { Body, Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { ConfirmPassengerImportDto } from './dto/confirm-passenger-import.dto';
@@ -16,6 +17,7 @@ export class PassengerImportsController {
   constructor(private readonly passengerImportsService: PassengerImportsService) {}
 
   @Post('preview')
+  @AnyRole()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Conferir uma lista de passageiros sem gravar nada' })
   async preview(
@@ -27,6 +29,7 @@ export class PassengerImportsController {
   }
 
   @Post()
+  @AnyRole()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Inscrever todos os passageiros da lista, tudo ou nada' })
   async confirm(

@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CreateRefundDto } from './dto/create-refund.dto';
@@ -27,6 +28,7 @@ export class RefundsController {
   constructor(private readonly refundsService: RefundsService) {}
 
   @Get('events/:eventId/refunds/summary')
+  @AnyRole()
   @ApiOperation({ summary: 'Resumo de devoluções por congregação de um evento cancelado' })
   async getSummary(
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -36,6 +38,7 @@ export class RefundsController {
   }
 
   @Get('events/:eventId/refunds/export')
+  @AnyRole()
   @ApiOperation({ summary: 'Exportar lista de devoluções de um evento cancelado (XLSX ou PDF)' })
   async exportSummary(
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -52,6 +55,7 @@ export class RefundsController {
   }
 
   @Get('events/:eventId/refunds')
+  @AnyRole()
   @ApiOperation({ summary: 'Listar lançamentos de devolução de um evento cancelado' })
   async findByEvent(
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -62,6 +66,7 @@ export class RefundsController {
   }
 
   @Post('events/:eventId/refunds')
+  @AnyRole()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Registrar devolução para uma congregação em evento cancelado' })
   async create(
@@ -73,6 +78,7 @@ export class RefundsController {
   }
 
   @Delete('refunds/:id')
+  @AnyRole()
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Estornar/remover um lançamento de devolução' })
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<void> {

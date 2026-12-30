@@ -1,69 +1,141 @@
-import { ForbiddenException } from '@nestjs/common';
+import { type ExecutionContext, ForbiddenException, Logger, type Type } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { Test } from '@nestjs/testing';
+import { AnyRole } from '../decorators/any-role.decorator';
+import { Public } from '../decorators/public.decorator';
+import { Roles } from '../decorators/roles.decorator';
 import type { JwtPayload } from '../interfaces/jwt-payload.interface';
 import { RolesGuard } from './roles.guard';
 
-// ── Helpers ──────────────────────────────────────────────────────
-function createMockContext(user?: JwtPayload): {
-  switchToHttp: () => { getRequest: () => { user?: JwtPayload } };
-  getHandler: () => () => void;
-  getClass: () => typeof Object;
-} {
-  return {
-    switchToHttp: () => ({
-      getRequest: () => ({ user }),
-    }),
-    getHandler: () => () => {},
-    getClass: () => Object,
-  };
+const ALL_ROLES = ['CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT', 'CONGREGATION_COORDINATOR', 'CONGREGATION_ASSISTANT'];
+
+class UndeclaredController {
+  undeclared(): void {}
+
+  @Roles()
+  emptyRoles(): void {}
+
+  @Roles('CIRCUIT_COORDINATOR')
+  restricted(): void {}
+
+  @AnyRole()
+  anyRole(): void {}
+
+  @Public()
+  open(): void {}
+
+  @AnyRole()
+  @Roles('CIRCUIT_COORDINATOR')
+  ambiguous(): void {}
 }
 
-function buildPayload(role: string): JwtPayload {
-  return {
-    sub: 'user-id',
-    email: 'test@example.com',
-    role,
-    circuitId: 'circuit-id',
-    congregationId: null,
-  };
+@Roles('CIRCUIT_COORDINATOR')
+class RestrictedController {
+  inherited(): void {}
+
+  @AnyRole()
+  anyRole(): void {}
+
+  @Public()
+  open(): void {}
 }
 
-// ── Test Suite ───────────────────────────────────────────────────
+@Public()
+class PublicController {
+  inherited(): void {}
+
+  @Roles('CIRCUIT_COORDINATOR')
+  restricted(): void {}
+}
+
+function buildContext(controller: Type<unknown>, method: string, role?: string): ExecutionContext {
+  const handler = (controller.prototype as Record<string, () => void>)[method];
+  const user: JwtPayload | undefined = role
+    ? { sub: 'user-id', email: 'test@example.com', role, circuitId: 'circuit-id', congregationId: null }
+    : undefined;
+
+  return {
+    switchToHttp: () => ({ getRequest: () => ({ user }) }),
+    getHandler: () => handler,
+    getClass: () => controller,
+  } as unknown as ExecutionContext;
+}
+
 describe('RolesGuard', () => {
-  let guard: RolesGuard;
-  let reflectorMock: jest.Mocked<Pick<Reflector, 'getAllAndOverride'>>;
+  const guard = new RolesGuard(new Reflector());
+  let logError: jest.SpyInstance;
 
-  beforeEach(async () => {
-    reflectorMock = {
-      getAllAndOverride: jest.fn(),
-    };
-
-    const module = await Test.createTestingModule({
-      providers: [RolesGuard, { provide: Reflector, useValue: reflectorMock }],
-    }).compile();
-
-    guard = module.get(RolesGuard);
+  beforeEach(() => {
+    logError = jest.spyOn(Logger.prototype, 'error').mockImplementation();
   });
 
-  it('deve permitir quando nenhuma @Roles() definida', () => {
-    reflectorMock.getAllAndOverride.mockReturnValue(undefined);
-    const context = createMockContext(buildPayload('CIRCUIT_COORDINATOR'));
-
-    expect(guard.canActivate(context as never)).toBe(true);
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
-  it('deve permitir quando role do usuario esta na lista', () => {
-    reflectorMock.getAllAndOverride.mockReturnValue(['CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT']);
-    const context = createMockContext(buildPayload('CIRCUIT_COORDINATOR'));
+  describe('rota sem política', () => {
+    it.each(['undeclared', 'emptyRoles'])('deve recusar com mensagem genérica: %s', (method) => {
+      expect(() => guard.canActivate(buildContext(UndeclaredController, method, 'CIRCUIT_COORDINATOR'))).toThrow(
+        new ForbiddenException('Acesso negado'),
+      );
+    });
 
-    expect(guard.canActivate(context as never)).toBe(true);
+    it('deve dizer no log, e só nele, qual é a rota', () => {
+      expect(() =>
+        guard.canActivate(buildContext(UndeclaredController, 'undeclared', 'CIRCUIT_COORDINATOR')),
+      ).toThrow();
+
+      expect(logError).toHaveBeenCalledWith(expect.stringContaining('UndeclaredController.undeclared'));
+    });
   });
 
-  it('deve lancar ForbiddenException quando role do usuario nao esta na lista', () => {
-    reflectorMock.getAllAndOverride.mockReturnValue(['CIRCUIT_COORDINATOR']);
-    const context = createMockContext(buildPayload('CONGREGATION_ASSISTANT'));
+  describe('@Roles', () => {
+    it('deve recusar o papel fora da lista', () => {
+      expect(() => guard.canActivate(buildContext(UndeclaredController, 'restricted', 'CIRCUIT_ASSISTANT'))).toThrow(
+        ForbiddenException,
+      );
+    });
 
-    expect(() => guard.canActivate(context as never)).toThrow(ForbiddenException);
+    it('deve recusar quando não há usuário na requisição', () => {
+      expect(() => guard.canActivate(buildContext(UndeclaredController, 'restricted'))).toThrow(ForbiddenException);
+    });
+
+    it('deve permitir o papel da lista', () => {
+      expect(guard.canActivate(buildContext(UndeclaredController, 'restricted', 'CIRCUIT_COORDINATOR'))).toBe(true);
+    });
+
+    it('deve valer mais que @AnyRole no mesmo método', () => {
+      expect(() => guard.canActivate(buildContext(UndeclaredController, 'ambiguous', 'CIRCUIT_ASSISTANT'))).toThrow(
+        ForbiddenException,
+      );
+    });
+  });
+
+  describe('@AnyRole', () => {
+    it('deve recusar quando não há usuário na requisição', () => {
+      expect(() => guard.canActivate(buildContext(UndeclaredController, 'anyRole'))).toThrow(ForbiddenException);
+    });
+
+    it.each(ALL_ROLES)('deve permitir %s', (role) => {
+      expect(guard.canActivate(buildContext(UndeclaredController, 'anyRole', role))).toBe(true);
+    });
+  });
+
+  it('deve permitir rota @Public sem usuário', () => {
+    expect(guard.canActivate(buildContext(UndeclaredController, 'open'))).toBe(true);
+  });
+
+  describe('política na classe', () => {
+    it('deve valer para o método que não declara a sua', () => {
+      expect(() => guard.canActivate(buildContext(RestrictedController, 'inherited', 'CIRCUIT_ASSISTANT'))).toThrow(
+        ForbiddenException,
+      );
+      expect(guard.canActivate(buildContext(PublicController, 'inherited'))).toBe(true);
+    });
+
+    it('deve ceder à do método', () => {
+      expect(guard.canActivate(buildContext(RestrictedController, 'anyRole', 'CONGREGATION_ASSISTANT'))).toBe(true);
+      expect(guard.canActivate(buildContext(RestrictedController, 'open'))).toBe(true);
+      expect(() => guard.canActivate(buildContext(PublicController, 'restricted'))).toThrow(ForbiddenException);
+    });
   });
 });

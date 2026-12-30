@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -14,6 +15,7 @@ export class EventDaysController {
   constructor(private readonly eventDaysService: EventDaysService) {}
 
   @Get('events/:eventId/days')
+  @AnyRole()
   async findByEvent(
     @Param('eventId', ParseUUIDPipe) eventId: string,
     @CurrentUser() user: JwtPayload,
@@ -22,6 +24,7 @@ export class EventDaysController {
   }
 
   @Get('event-days/:id')
+  @AnyRole()
   async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<EventDayResponse> {
     return this.eventDaysService.findOne(id, user);
   }

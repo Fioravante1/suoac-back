@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch } from '@nestjs/common';
 import { ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -24,6 +25,7 @@ export class CongregationEventStatusController {
   }
 
   @Get('events/:eventId/congregation-statuses/:congregationId')
+  @AnyRole()
   @ApiOkResponse({ description: 'Status da lista da congregação no evento.' })
   async findOne(
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -34,6 +36,7 @@ export class CongregationEventStatusController {
   }
 
   @Patch('events/:eventId/congregation-statuses/:congregationId')
+  @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT', 'CONGREGATION_COORDINATOR')
   async updateStatus(
     @Param('eventId', ParseUUIDPipe) eventId: string,
     @Param('congregationId', ParseUUIDPipe) congregationId: string,

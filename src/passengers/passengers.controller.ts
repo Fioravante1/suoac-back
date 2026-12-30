@@ -12,6 +12,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
@@ -29,6 +30,7 @@ export class PassengersController {
   constructor(private readonly passengersService: PassengersService) {}
 
   @Post('congregations/:congregationId/passengers')
+  @AnyRole()
   @HttpCode(HttpStatus.CREATED)
   async create(
     @Param('congregationId', ParseUUIDPipe) congregationId: string,
@@ -39,6 +41,7 @@ export class PassengersController {
   }
 
   @Get('congregations/:congregationId/passengers')
+  @AnyRole()
   async findByCongregation(
     @Param('congregationId', ParseUUIDPipe) congregationId: string,
     @Query() query: PaginationQueryDto,
@@ -48,6 +51,7 @@ export class PassengersController {
   }
 
   @Get('congregations/:congregationId/passengers/search')
+  @AnyRole()
   async search(
     @Param('congregationId', ParseUUIDPipe) congregationId: string,
     @Query() query: SearchPassengerQueryDto,
@@ -57,6 +61,7 @@ export class PassengersController {
   }
 
   @Get('circuits/:circuitId/passengers')
+  @AnyRole()
   async findByCircuit(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
     @Query() query: PassengerFilterQueryDto,
@@ -66,11 +71,13 @@ export class PassengersController {
   }
 
   @Get('passengers/:id')
+  @AnyRole()
   async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<PassengerResponse> {
     return this.passengersService.findOne(id, user);
   }
 
   @Patch('passengers/:id')
+  @AnyRole()
   async update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdatePassengerDto,
@@ -80,6 +87,7 @@ export class PassengersController {
   }
 
   @Delete('passengers/:id')
+  @AnyRole()
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<void> {
     return this.passengersService.remove(id, user);

@@ -21,6 +21,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
+import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -62,6 +63,7 @@ export class EventsController {
   }
 
   @Get('circuits/:circuitId/events')
+  @AnyRole()
   @ApiOkResponse({ description: 'Eventos do circuito, paginados, cada um com os dias.' })
   async findByCircuit(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
@@ -72,6 +74,7 @@ export class EventsController {
   }
 
   @Get('circuits/:circuitId/events/current')
+  @AnyRole()
   @ApiOkResponse({ description: 'Evento atual do circuito, com os dias, pela regra do evento padrão.' })
   @ApiNoContentResponse({ description: 'O circuito não tem evento atual.' })
   async findCurrent(
@@ -91,6 +94,7 @@ export class EventsController {
   }
 
   @Get('events/:id')
+  @AnyRole()
   async findOne(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: JwtPayload,
