@@ -117,12 +117,39 @@ export class AuthService {
     }
 
     await this.loginThrottle.clear(dto.email);
+    await this.upgradePasswordHash(user.id, user.passwordHash, dto.password);
 
     const session = await this.issueSession(user, { extended: dto.rememberMe ?? false });
 
     this.logger.log(`Login bem-sucedido — userId=${user.id}`);
 
     return session;
+  }
+
+  /**
+   * Refaz o hash de quem entrou com parâmetros antigos do Argon2. A senha é a mesma, então nenhuma sessão
+   * cai e `passwordChangedAt` não muda. Falha aqui não impede o login: a próxima entrada tenta de novo.
+   */
+  private async upgradePasswordHash(userId: string, currentHash: string, password: string): Promise<void> {
+    try {
+      if (!this.hashingService.needsRehash(currentHash)) {
+        return;
+      }
+
+      const passwordHash = await this.hashingService.hash(password);
+
+      // Condicionado ao hash lido: uma senha trocada nesse meio-tempo não pode ser desfeita.
+      const { count } = await this.prisma.client.user.updateMany({
+        where: { id: userId, passwordHash: currentHash },
+        data: { passwordHash },
+      });
+
+      if (count > 0) {
+        this.logger.log(`Hash de senha atualizado — userId=${userId}`);
+      }
+    } catch (err: unknown) {
+      this.logger.error({ err, userId }, 'Falha ao atualizar o hash de senha');
+    }
   }
 
   async refreshTokens(dto: RefreshTokenDto): Promise<AuthResponse> {

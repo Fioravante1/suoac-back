@@ -255,4 +255,46 @@ describe('Espera crescente por conta no login (e2e)', () => {
     expect(reset.statusCode).toBe(204);
     expect((await login(ACTIVE_EMAIL, newPassword)).statusCode).toBe(200);
   });
+
+  it('deve refazer o hash antigo no login certo sem derrubar as sessões abertas', async () => {
+    const { default: argon2 } = await import('argon2');
+    const oldHash = await argon2.hash(PASSWORD, {
+      type: argon2.argon2id,
+      memoryCost: 19456,
+      timeCost: 2,
+      parallelism: 1,
+      secret: Buffer.from(process.env.PASSWORD_PEPPER!, 'utf-8'),
+    });
+    await login(ACTIVE_EMAIL, PASSWORD);
+    const before = await ctx.prisma.user.update({
+      where: { email: ACTIVE_EMAIL },
+      data: { passwordHash: oldHash },
+    });
+
+    expect((await login(ACTIVE_EMAIL, PASSWORD)).statusCode).toBe(200);
+
+    const after = await ctx.prisma.user.findUniqueOrThrow({ where: { email: ACTIVE_EMAIL } });
+    expect(after.passwordHash).not.toBe(oldHash);
+    expect(ctx.hashing.needsRehash(after.passwordHash!)).toBe(false);
+    expect(after.sessionVersion).toBe(before.sessionVersion);
+    expect(after.passwordChangedAt).toEqual(before.passwordChangedAt);
+    expect(await ctx.prisma.session.count({ where: { userId: after.id } })).toBe(2);
+    expect((await login(ACTIVE_EMAIL, PASSWORD)).statusCode).toBe(200);
+  });
+
+  it('não deve desfazer a senha trocada enquanto o hash antigo era refeito', async () => {
+    const changedHash = await ctx.hashing.hash('OutraSenha@789');
+    jest.spyOn(ctx.hashing, 'needsRehash').mockReturnValue(true);
+    // A troca entra depois de a senha ser conferida e antes de o hash refeito ser gravado.
+    const hash = ctx.hashing.hash.bind(ctx.hashing);
+    jest.spyOn(ctx.hashing, 'hash').mockImplementationOnce(async (password) => {
+      await ctx.prisma.user.update({ where: { email: ACTIVE_EMAIL }, data: { passwordHash: changedHash } });
+      return hash(password);
+    });
+
+    await login(ACTIVE_EMAIL, PASSWORD);
+
+    const user = await ctx.prisma.user.findUniqueOrThrow({ where: { email: ACTIVE_EMAIL } });
+    expect(user.passwordHash).toBe(changedHash);
+  });
 });
