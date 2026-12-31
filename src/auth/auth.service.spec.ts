@@ -145,6 +145,8 @@ describe('AuthService', () => {
     txMock = mockDeep<PrismaClientType>();
     txMock.passwordChangeAttempt.findMany.mockResolvedValue([]);
     txMock.session.deleteMany.mockResolvedValue({ count: 0 });
+    // A conta continua como foi lida quando a sessão é gravada.
+    txMock.user.findFirst.mockResolvedValue({ id: USER_ID } as never);
     // Como o banco: as escritas da transação interativa só valem se o callback resolve. Se rejeitar,
     // são descartadas — então lançar a exceção dentro do callback desfaria o registro do erro.
     committedAttempts = [];
@@ -327,7 +329,7 @@ describe('AuthService', () => {
 
       await service.login(loginDto);
 
-      expect(prismaMock.session.create).toHaveBeenCalledWith({
+      expect(txMock.session.create).toHaveBeenCalledWith({
         data: {
           id: expect.any(String) as string,
           userId: USER_ID,
@@ -336,6 +338,31 @@ describe('AuthService', () => {
           expiresAt: expect.any(Date) as Date,
         },
       });
+    });
+
+    it('deve travar e conferir a conta de novo antes de gravar a sessao', async () => {
+      arrangeLogin();
+
+      await service.login(loginDto);
+
+      expect(txMock.user.findFirst).toHaveBeenCalledWith({
+        where: { id: USER_ID, isActive: true, sessionVersion: 0 },
+        select: { id: true },
+      });
+      const lockOrder = txMock.$queryRaw.mock.invocationCallOrder[0]!;
+      const readOrder = txMock.user.findFirst.mock.invocationCallOrder[0]!;
+      const writeOrder = txMock.session.create.mock.invocationCallOrder[0]!;
+      expect(lockOrder).toBeLessThan(readOrder);
+      expect(readOrder).toBeLessThan(writeOrder);
+    });
+
+    it('deve recusar com 401, sem abrir sessao, quando a conta mudou durante o login', async () => {
+      arrangeLogin();
+      txMock.user.findFirst.mockResolvedValue(null);
+
+      await expect(service.login(loginDto)).rejects.toThrow(new UnauthorizedException('Credenciais invalidas'));
+
+      expect(txMock.session.create).not.toHaveBeenCalled();
     });
 
     it('deve nao mexer nas sessoes dos outros dispositivos ao entrar', async () => {
@@ -572,7 +599,7 @@ describe('AuthService', () => {
 
       const [accessPayload] = jwtServiceMock.signAsync.mock.calls[0]!;
       const [refreshPayload] = jwtServiceMock.signAsync.mock.calls[1]!;
-      const created = prismaMock.session.create.mock.calls[0]![0] as { data: { id: string } };
+      const created = txMock.session.create.mock.calls[0]![0] as { data: { id: string } };
       expect((accessPayload as { sid: string }).sid).toBe(created.data.id);
       expect((refreshPayload as { sid: string }).sid).toBe(created.data.id);
     });
@@ -604,7 +631,7 @@ describe('AuthService', () => {
         { sub: USER_ID, sid: expect.any(String) as string, jti: expect.any(String) as string },
         { secret: 'test-jwt-refresh-secret', expiresIn: 2592000 },
       );
-      expect(prismaMock.session.create).toHaveBeenCalledWith({
+      expect(txMock.session.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ extended: true }) as object,
       });
       expect(result.extendedSession).toBe(true);
@@ -852,10 +879,10 @@ describe('AuthService', () => {
 
       await service.changePassword(USER_ID, dto);
 
-      // Duas transações: a da senha atual (lock + janela) e a da troca em si.
-      expect(prismaMock.$transaction).toHaveBeenCalledTimes(2);
+      // Três transações: a da senha atual (lock + janela), a da troca em si e a da sessão nova.
+      expect(prismaMock.$transaction).toHaveBeenCalledTimes(3);
       expect(txMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
-      expect(prismaMock.session.create).toHaveBeenCalledWith({
+      expect(txMock.session.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ userId: USER_ID, refreshTokenHash: hashOf('new-refresh-token') }) as object,
       });
     });

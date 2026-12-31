@@ -15,6 +15,7 @@ import { EmailSender } from '../common/email/email-sender';
 import { HashingService } from '../common/hashing/hashing.service';
 import { PrismaService } from '../prisma/prisma.service';
 import type { UserResponse } from '../users/interfaces/user-response.interface';
+import { lockUser } from '../users/user-lock.util';
 import { UsersService } from '../users/users.service';
 import type { ChangePasswordDto } from './dto/change-password.dto';
 import type { LoginDto } from './dto/login.dto';
@@ -283,11 +284,6 @@ export class AuthService {
       currentSessionId,
     });
 
-    // Revogando, o token nasce com a versão já incrementada, para a sessão que
-    // trocou a senha continuar válida enquanto as demais caem no próximo request.
-    // Sem revogar, a versão não muda e o token só reflete a senha nova.
-    const session = await this.issueSession(updatedUser, { extended });
-
     this.logger.log(`Senha alterada — userId=${userId} revokeOtherSessions=${revokeOtherSessions}`);
 
     // Quem acabou de trocar a senha temporária do primeiro acesso não tem do que
@@ -295,6 +291,12 @@ export class AuthService {
     if (!user.mustChangePassword) {
       this.notifyPasswordChanged(user.email, user.name, userId, changedAt, revokeOtherSessions);
     }
+
+    // Revogando, o token nasce com a versão já incrementada, para a sessão que
+    // trocou a senha continuar válida enquanto as demais caem no próximo request.
+    // Sem revogar, a versão não muda e o token só reflete a senha nova.
+    // Vem depois do aviso: a senha já mudou, mesmo que a sessão nova seja recusada.
+    const session = await this.issueSession(updatedUser, { extended });
 
     return { ...session, revokedSessionsCount, changedAt };
   }
@@ -512,20 +514,36 @@ export class AuthService {
    * `extended` marca a sessão de "manter conectado" (SUC-39) e define a duração
    * do refresh token. Fica na linha da sessão, nunca no `User`: vale só para o
    * dispositivo que a pediu e não vaza para as outras sessões do mesmo usuário.
+   *
+   * `user` foi lido antes, e a conferência da senha demora. Por isso a conta é travada e conferida de novo na
+   * transação que grava a sessão: se ela mudou nesse intervalo, quem chamou recebe `401` e entra de novo.
    */
   async issueSession(user: SessionUser, options: { extended?: boolean } = {}): Promise<AuthResponse> {
     const extended = options.extended ?? false;
     const sessionId = crypto.randomUUID();
     const tokens = await this.generateTokens(user, sessionId, extended);
 
-    await this.prisma.client.session.create({
-      data: {
-        id: sessionId,
-        userId: user.id,
-        refreshTokenHash: this.hashRefreshToken(tokens.refreshToken),
-        extended,
-        expiresAt: this.sessionExpiry(extended),
-      },
+    await this.prisma.client.$transaction(async (tx) => {
+      await lockUser(tx, user.id);
+      const unchanged = await tx.user.findFirst({
+        where: { id: user.id, isActive: true, sessionVersion: user.sessionVersion },
+        select: { id: true },
+      });
+
+      if (!unchanged) {
+        this.logger.warn(`Sessão recusada: a conta mudou durante a entrada — userId=${user.id}`);
+        throw new UnauthorizedException('Credenciais invalidas');
+      }
+
+      await tx.session.create({
+        data: {
+          id: sessionId,
+          userId: user.id,
+          refreshTokenHash: this.hashRefreshToken(tokens.refreshToken),
+          extended,
+          expiresAt: this.sessionExpiry(extended),
+        },
+      });
     });
 
     await this.pruneSessions(user.id);
