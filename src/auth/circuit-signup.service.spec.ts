@@ -3,7 +3,7 @@ import { BadRequestException, ConflictException, GoneException, HttpException, L
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { EmailSender } from '../common/email/email-sender';
 import { HashingService } from '../common/hashing/hashing.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
@@ -129,7 +129,7 @@ describe('CircuitSignupService', () => {
   let hashingMock: jest.Mocked<Pick<HashingService, 'hash'>>;
   let emailSenderMock: jest.Mocked<Pick<EmailSender, 'send'>>;
   let authServiceMock: jest.Mocked<Pick<AuthService, 'issueSession'>>;
-  let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
+  let auditMock: jest.Mocked<Pick<AuditRecorder, 'record'>>;
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
@@ -142,7 +142,7 @@ describe('CircuitSignupService', () => {
         user: { id: USER_ID },
       }),
     };
-    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
+    auditMock = { record: jest.fn().mockResolvedValue(undefined) };
 
     const configMock = { get: jest.fn().mockReturnValue(undefined) };
 
@@ -153,7 +153,7 @@ describe('CircuitSignupService', () => {
         { provide: HashingService, useValue: hashingMock },
         { provide: EmailSender, useValue: emailSenderMock },
         { provide: AuthService, useValue: authServiceMock },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
         { provide: LoginThrottleService, useValue: { logKeyFor: (): string => LOG_KEY } },
         { provide: ConfigService, useValue: configMock },
       ],

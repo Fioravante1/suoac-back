@@ -1,7 +1,7 @@
 import * as crypto from 'crypto';
 import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership, checkCongregationPermission } from '../common/authorization/circuit-ownership.util';
 import { EmailSender } from '../common/email/email-sender';
@@ -36,7 +36,7 @@ export class CongregationTeamService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly emailSender: EmailSender,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     config: ConfigService,
   ) {
     const frontendUrl = config.get<string>('FRONTEND_URL');
@@ -203,15 +203,12 @@ export class CongregationTeamService {
         include: { createdBy: { select: { name: true } } },
       });
 
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('CREATE', 'Invitation', invitation.id, user.sub, {
-          oldValues: null,
-          newValues: {
-            email: invitation.email,
-            role: invitation.role,
-            congregationId: invitation.congregationId,
-          },
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'CREATE',
+        entity: 'Invitation',
+        entityId: invitation.id,
+        userId: user.sub,
+        newValues: invitation,
       });
 
       return invitation;
@@ -301,11 +298,13 @@ export class CongregationTeamService {
         throw new ConflictException('O convite não está mais pendente');
       }
 
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('UPDATE', 'Invitation', invitation.id, user.sub, {
-          oldValues: { expiresAt: invitation.expiresAt.toISOString() },
-          newValues: { expiresAt: expiresAt.toISOString(), action: 'RESEND' },
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'Invitation',
+        entityId: invitation.id,
+        userId: user.sub,
+        oldValues: { expiresAt: invitation.expiresAt },
+        newValues: { expiresAt, action: 'RESEND' },
       });
 
       return {
@@ -378,11 +377,13 @@ export class CongregationTeamService {
         throw new ConflictException('O convite não está mais pendente');
       }
 
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('UPDATE', 'Invitation', invitation.id, user.sub, {
-          oldValues: { revokedAt: null },
-          newValues: { revokedAt: now.toISOString() },
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'Invitation',
+        entityId: invitation.id,
+        userId: user.sub,
+        oldValues: { revokedAt: null },
+        newValues: { revokedAt: now },
       });
 
       return invitation.id;
@@ -426,11 +427,12 @@ export class CongregationTeamService {
 
         await tx.session.deleteMany({ where: { userId: assistant.id } });
 
-        await tx.auditLog.create({
-          data: this.auditLogService.buildCreateData('DELETE', 'UserCongregation', assistant.id, user.sub, {
-            oldValues: { userId: assistant.id, congregationId: congregation.id, role: UserRole.CONGREGATION_ASSISTANT },
-            newValues: null,
-          }),
+        await this.auditRecorder.record(tx, {
+          action: 'DELETE',
+          entity: 'UserCongregation',
+          entityId: assistant.id,
+          userId: user.sub,
+          oldValues: { userId: assistant.id, congregationId: congregation.id, role: UserRole.CONGREGATION_ASSISTANT },
         });
 
         return assistant.id;
@@ -450,11 +452,13 @@ export class CongregationTeamService {
 
       await tx.session.deleteMany({ where: { userId: assistant.id } });
 
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('UPDATE', 'User', assistant.id, user.sub, {
-          oldValues: { isActive: true, role: UserRole.CONGREGATION_ASSISTANT },
-          newValues: { isActive: false },
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'User',
+        entityId: assistant.id,
+        userId: user.sub,
+        oldValues: { isActive: true, role: UserRole.CONGREGATION_ASSISTANT },
+        newValues: { isActive: false },
       });
 
       return assistant.id;

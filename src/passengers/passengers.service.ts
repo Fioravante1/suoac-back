@@ -6,7 +6,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import {
   checkCircuitOwnership,
@@ -31,7 +31,7 @@ export class PassengersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly encryption: EncryptionService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   async create(congregationId: string, dto: CreatePassengerDto, user: JwtPayload): Promise<PassengerResponse> {
@@ -51,25 +51,30 @@ export class PassengersService {
 
     const rgEncrypted = this.encryption.encrypt(normalizedRg);
 
-    const passenger = await this.prisma.client.passenger.create({
-      data: {
-        name: dto.name,
-        rgEncrypted,
-        rgHash,
-        phone: dto.phone,
-        observations: dto.observations,
-        congregationId,
-      },
+    const passenger = await this.prisma.client.$transaction(async (tx) => {
+      const created = await tx.passenger.create({
+        data: {
+          name: dto.name,
+          rgEncrypted,
+          rgHash,
+          phone: dto.phone,
+          observations: dto.observations,
+          congregationId,
+        },
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'CREATE',
+        entity: 'Passenger',
+        entityId: created.id,
+        userId: user.sub,
+        newValues: created,
+      });
+
+      return created;
     });
 
     this.logger.log(`Passageiro criado — id=${passenger.id}, congregationId=${congregationId}`);
-
-    void this.auditLogService
-      .log('CREATE', 'Passenger', passenger.id, user.sub, {
-        oldValues: null,
-        newValues: passenger as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: passenger.id }, 'Falha ao gravar audit log'));
 
     return this.toResponse(passenger);
   }
@@ -277,29 +282,33 @@ export class PassengersService {
       throw new ConflictException('Já existe um passageiro com este RG nesta congregação');
     }
 
-    const passenger = await this.prisma.client.passenger.update({
-      where: { id },
-      data: {
-        ...(dto.name !== undefined && { name: dto.name }),
-        ...(rgEncrypted !== undefined && { rgEncrypted }),
-        ...(rgHash !== undefined && { rgHash }),
-        ...(dto.phone !== undefined && { phone: dto.phone }),
-        ...(dto.observations !== undefined && { observations: dto.observations }),
-      },
+    const passenger = await this.prisma.client.$transaction(async (tx) => {
+      const updated = await tx.passenger.update({
+        where: { id },
+        data: {
+          ...(dto.name !== undefined && { name: dto.name }),
+          ...(rgEncrypted !== undefined && { rgEncrypted }),
+          ...(rgHash !== undefined && { rgHash }),
+          ...(dto.phone !== undefined && { phone: dto.phone }),
+          ...(dto.observations !== undefined && { observations: dto.observations }),
+        },
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'Passenger',
+        entityId: id,
+        userId: user.sub,
+        oldValues: existing,
+        newValues: updated,
+      });
+
+      return updated;
     });
 
     this.logger.log(`Passageiro atualizado — id=${id}`);
 
-    const updated = this.toResponse(passenger);
-
-    void this.auditLogService
-      .log('UPDATE', 'Passenger', id, user.sub, {
-        oldValues: existing as unknown as Record<string, unknown>,
-        newValues: updated as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
-
-    return updated;
+    return this.toResponse(passenger);
   }
 
   async remove(id: string, user: JwtPayload): Promise<void> {
@@ -327,18 +336,19 @@ export class PassengersService {
       throw new UnprocessableEntityException('Não é possível remover um passageiro que possui inscrições em eventos');
     }
 
-    await this.prisma.client.passenger.delete({
-      where: { id },
+    await this.prisma.client.$transaction(async (tx) => {
+      await tx.passenger.delete({ where: { id } });
+
+      await this.auditRecorder.record(tx, {
+        action: 'DELETE',
+        entity: 'Passenger',
+        entityId: id,
+        userId: user.sub,
+        oldValues: existing,
+      });
     });
 
     this.logger.warn(`Passageiro removido (hard-delete) — id=${id}`);
-
-    void this.auditLogService
-      .log('DELETE', 'Passenger', id, user.sub, {
-        oldValues: existing as unknown as Record<string, unknown>,
-        newValues: null,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
   }
 
   private resolveCircuitListCongregation(user: JwtPayload, requestedCongregationId?: string): string | undefined {

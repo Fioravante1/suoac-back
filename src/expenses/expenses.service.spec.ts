@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -92,28 +92,20 @@ function buildCreateDto(overrides: Partial<CreateExpenseDto> = {}): CreateExpens
 describe('ExpensesService', () => {
   let service: ExpensesService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
-  let auditLogMock: { log: jest.Mock; buildCreateData: jest.Mock };
+  let auditMock: { record: jest.Mock; recordExport: jest.Mock };
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
-    auditLogMock = {
-      log: jest.fn().mockResolvedValue(undefined),
-      buildCreateData: jest.fn(
-        (action: string, entity: string, entityId: string, userId: string, details: unknown) => ({
-          action,
-          entity,
-          entityId,
-          userId,
-          details,
-        }),
-      ),
+    auditMock = {
+      record: jest.fn().mockResolvedValue(undefined),
+      recordExport: jest.fn().mockResolvedValue(undefined),
     };
 
     const module = await Test.createTestingModule({
       providers: [
         ExpensesService,
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
       ],
     }).compile();
 
@@ -126,19 +118,14 @@ describe('ExpensesService', () => {
       const created = buildExpense();
       prismaMock.event.findUnique.mockResolvedValue(buildEvent() as never);
       prismaMock.expense.create.mockResolvedValue(created as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       const result = await service.create(EVENT_ID, buildCircuitUser(), buildCreateDto());
 
       expect(result).toMatchObject({ id: EXPENSE_ID, amount: '1500.00', category: 'BUS_PAYMENT', eventId: EVENT_ID });
       expect(prismaMock.$transaction).toHaveBeenCalled();
-      expect(prismaMock.auditLog.create).toHaveBeenCalled();
-      expect(auditLogMock.buildCreateData).toHaveBeenCalledWith(
-        'CREATE',
-        'Expense',
-        EXPENSE_ID,
-        USER_ID,
-        expect.anything(),
+      expect(auditMock.record).toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({ action: 'CREATE', entity: 'Expense', entityId: EXPENSE_ID, userId: USER_ID }),
       );
     });
 
@@ -172,7 +159,6 @@ describe('ExpensesService', () => {
       const warnSpy = jest.spyOn(service['logger'], 'warn').mockImplementation();
       prismaMock.event.findUnique.mockResolvedValue(buildEvent({ status: 'FINISHED' }) as never);
       prismaMock.expense.create.mockResolvedValue(buildExpense() as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       await service.create(EVENT_ID, buildCircuitUser(), buildCreateDto());
 
@@ -266,18 +252,14 @@ describe('ExpensesService', () => {
     it('deve atualizar a despesa e registrar audit log UPDATE na transação', async () => {
       prismaMock.expense.findFirst.mockResolvedValue(buildExpense({ event: buildEvent() }) as never);
       prismaMock.expense.update.mockResolvedValue(buildExpense({ description: 'Atualizado' }) as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       const result = await service.update(EXPENSE_ID, buildCircuitUser(), { description: 'Atualizado' });
 
       expect(result.description).toBe('Atualizado');
       expect(prismaMock.$transaction).toHaveBeenCalled();
-      expect(auditLogMock.buildCreateData).toHaveBeenCalledWith(
-        'UPDATE',
-        'Expense',
-        EXPENSE_ID,
-        USER_ID,
-        expect.anything(),
+      expect(auditMock.record).toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({ action: 'UPDATE', entity: 'Expense', entityId: EXPENSE_ID, userId: USER_ID }),
       );
     });
 
@@ -309,7 +291,6 @@ describe('ExpensesService', () => {
     it('deve marcar deletedAt (soft-delete) e registrar audit log DELETE na transação', async () => {
       prismaMock.expense.findFirst.mockResolvedValue(buildExpense({ event: buildEvent() }) as never);
       prismaMock.expense.update.mockResolvedValue({} as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       await service.remove(EXPENSE_ID, buildCircuitUser());
 
@@ -317,12 +298,9 @@ describe('ExpensesService', () => {
         expect.objectContaining({ where: { id: EXPENSE_ID }, data: { deletedAt: expect.any(Date) } }),
       );
       expect(prismaMock.$transaction).toHaveBeenCalled();
-      expect(auditLogMock.buildCreateData).toHaveBeenCalledWith(
-        'DELETE',
-        'Expense',
-        EXPENSE_ID,
-        USER_ID,
-        expect.anything(),
+      expect(auditMock.record).toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({ action: 'DELETE', entity: 'Expense', entityId: EXPENSE_ID, userId: USER_ID }),
       );
     });
 

@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, GoneException, HttpException, L
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { EmailSender } from '../common/email/email-sender';
 import { HashingService } from '../common/hashing/hashing.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
@@ -74,7 +74,7 @@ describe('PasswordResetService', () => {
   let hashingMock: jest.Mocked<Pick<HashingService, 'hash'>>;
   let loginThrottleMock: { clear: jest.Mock; logKeyFor: jest.Mock };
   let emailSenderMock: jest.Mocked<Pick<EmailSender, 'send'>>;
-  let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
+  let auditMock: jest.Mocked<Pick<AuditRecorder, 'record'>>;
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
@@ -85,7 +85,7 @@ describe('PasswordResetService', () => {
       logKeyFor: jest.fn().mockReturnValue(LOG_KEY),
     };
     emailSenderMock = { send: jest.fn().mockResolvedValue(undefined) };
-    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
+    auditMock = { record: jest.fn().mockResolvedValue(undefined) };
 
     const configMock = {
       get: jest.fn((key: string) => (key === 'FRONTEND_URL' ? FRONTEND_URL : undefined)),
@@ -98,7 +98,7 @@ describe('PasswordResetService', () => {
         { provide: HashingService, useValue: hashingMock },
         { provide: EmailSender, useValue: emailSenderMock },
         { provide: LoginThrottleService, useValue: loginThrottleMock },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
         { provide: ConfigService, useValue: configMock },
       ],
     }).compile();
@@ -361,7 +361,7 @@ describe('PasswordResetService', () => {
 
       await service.resetPassword(dto);
 
-      expect(loginThrottleMock.clear).toHaveBeenCalledWith(EMAIL);
+      expect(loginThrottleMock.clear).toHaveBeenCalledWith(EMAIL, prismaMock);
     });
 
     it('deve gravar o hash novo, encerrar todas as sessoes e incrementar a versao de sessao', async () => {
@@ -406,12 +406,15 @@ describe('PasswordResetService', () => {
       await service.resetPassword(dto);
       await flushPendingWork();
 
-      expect(auditLogMock.log).toHaveBeenCalledWith(
-        'UPDATE',
-        'User',
-        USER_ID,
-        USER_ID,
-        expect.objectContaining({ newValues: expect.objectContaining({ passwordReset: true }) }),
+      expect(auditMock.record).toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({
+          action: 'UPDATE',
+          entity: 'User',
+          entityId: USER_ID,
+          userId: USER_ID,
+          newValues: expect.objectContaining({ passwordReset: true }),
+        }),
       );
     });
 

@@ -6,7 +6,7 @@ import { Test } from '@nestjs/testing';
 import type { FastifyRequest } from 'fastify';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import request from 'supertest';
-import { AuditLogService } from '../src/audit-log/audit-log.service';
+import { AuditRecorder } from '../src/audit-log/audit-recorder.service';
 import { AuthController } from '../src/auth/auth.controller';
 import { AuthService } from '../src/auth/auth.service';
 import { CircuitSignupService } from '../src/auth/circuit-signup.service';
@@ -92,7 +92,7 @@ describe('Troca voluntária de senha (e2e)', () => {
           useValue: { get: (key: string): string | undefined => ({ JWT_SECRET: 's', JWT_REFRESH_SECRET: 'r' })[key] },
         },
         { provide: PrismaService, useValue: { client: prisma } },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditRecorder, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
         { provide: EmailSender, useValue: { send: jest.fn().mockResolvedValue(undefined) } },
         { provide: LoginThrottleService, useValue: {} },
         { provide: PasswordResetService, useValue: {} },

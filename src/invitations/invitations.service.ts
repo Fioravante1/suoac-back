@@ -8,7 +8,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { AuthService } from '../auth/auth.service';
 import type { AuthResponse } from '../auth/interfaces/auth-response.interface';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -84,7 +84,7 @@ export class InvitationsService {
     private readonly prisma: PrismaService,
     private readonly hashingService: HashingService,
     private readonly emailSender: EmailSender,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly authService: AuthService,
     private readonly loginThrottle: LoginThrottleService,
     config: ConfigService,
@@ -159,13 +159,6 @@ export class InvitationsService {
         congregation: invitation.congregation.name,
       }),
     );
-
-    void this.auditLogService
-      .log('CREATE', 'User', user.id, user.id, {
-        oldValues: null,
-        newValues: { invitationId: invitation.id, role: user.role, congregationId: user.congregationId },
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: user.id }, 'Falha ao gravar audit log'));
 
     return session;
   }
@@ -384,6 +377,18 @@ export class InvitationsService {
             userId: createdUser.id,
             congregationId: invitation.congregationId,
             role: invitation.role as SessionUserRow['role'],
+          },
+        });
+
+        await this.auditRecorder.record(tx, {
+          action: 'CREATE',
+          entity: 'User',
+          entityId: createdUser.id,
+          userId: createdUser.id,
+          newValues: {
+            invitationId: invitation.id,
+            role: createdUser.role,
+            congregationId: createdUser.congregationId,
           },
         });
 
@@ -681,9 +686,9 @@ export class InvitationsService {
   private async linkExistingUserInTransaction(
     invitation: InvitationWithContext,
     existingUser: SessionUserRow,
-  ): Promise<string> {
+  ): Promise<void> {
     try {
-      return await this.prisma.client.$transaction(async (tx) => {
+      await this.prisma.client.$transaction(async (tx) => {
         if (invitation.role === UserRole.CONGREGATION_ASSISTANT) {
           await this.assertNoActiveAssistant(tx, invitation.congregationId);
         }
@@ -735,7 +740,18 @@ export class InvitationsService {
           },
         });
 
-        return createdLink.id;
+        await this.auditRecorder.record(tx, {
+          action: 'CREATE',
+          entity: 'UserCongregation',
+          entityId: createdLink.id,
+          userId: existingUser.id,
+          newValues: {
+            invitationId: invitation.id,
+            userId: existingUser.id,
+            congregationId: invitation.congregationId,
+            role: invitation.role,
+          },
+        });
       });
     } catch (err: unknown) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
@@ -783,7 +799,7 @@ export class InvitationsService {
 
     await this.loginThrottle.clear(invitation.email);
 
-    const linkId = await this.linkExistingUserInTransaction(invitation, existingUser);
+    await this.linkExistingUserInTransaction(invitation, existingUser);
 
     const session = await this.authService.issueSession(existingUser);
 
@@ -800,18 +816,6 @@ export class InvitationsService {
         congregation: invitation.congregation.name,
       }),
     );
-
-    void this.auditLogService
-      .log('CREATE', 'UserCongregation', linkId, existingUser.id, {
-        oldValues: null,
-        newValues: {
-          invitationId: invitation.id,
-          userId: existingUser.id,
-          congregationId: invitation.congregationId,
-          role: invitation.role,
-        },
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: linkId }, 'Falha ao gravar audit log'));
 
     return session;
   }

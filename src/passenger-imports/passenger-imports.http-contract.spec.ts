@@ -4,7 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { mockDeep, mockReset } from 'jest-mock-extended';
 import request from 'supertest';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SeatAllocationService } from '../buses/seat-allocation.service';
 import { EncryptionService } from '../common/encryption/encryption.service';
@@ -45,7 +45,7 @@ describe('POST /events/:eventId/passenger-imports — contrato HTTP', () => {
         PassengerImportsService,
         SeatAllocationService,
         CongregationEventStatusService,
-        AuditLogService,
+        AuditRecorder,
         EncryptionService,
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: ConfigService, useValue: configService },

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership } from '../common/authorization/circuit-ownership.util';
 import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
@@ -20,7 +20,7 @@ export class BusesService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly seatAllocationService: SeatAllocationService,
   ) {}
 
@@ -65,14 +65,16 @@ export class BusesService {
       });
       const responses = created.map((bus) => this.toResponse(bus));
 
-      await tx.auditLog.createMany({
-        data: responses.map((bus) =>
-          this.auditLogService.buildCreateData('CREATE', 'Bus', bus.id, user.sub, {
-            oldValues: null,
-            newValues: { ...bus, eventId: event.id },
-          }),
-        ),
-      });
+      await this.auditRecorder.recordMany(
+        tx,
+        responses.map((bus) => ({
+          action: 'CREATE',
+          entity: 'Bus',
+          entityId: bus.id,
+          userId: user.sub,
+          newValues: { ...bus, eventId: event.id },
+        })),
+      );
 
       await this.seatAllocationService.fillFreeSeats(tx, dayIds, 'CONGREGATION', user.sub);
 

@@ -5,7 +5,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import { addMoney, formatMoney, subtractMoney } from '../common/money/money.util';
@@ -44,7 +44,7 @@ export class FinancialReportsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly pdfService: PdfService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   /**
@@ -129,7 +129,7 @@ export class FinancialReportsService {
    * Gera o relatório financeiro oficial (S-26 Folha de Contas ou S-44 Relatório Mensal)
    * em PDF, preenchendo o formulário por nome. Reaproveita `buildEventFinancialReport`
    * para autorização + receitas/totais e busca as despesas individuais (linha a linha).
-   * Audit log `EXPORT` (fire-and-forget).
+   * Registra a exportação na auditoria.
    */
   async generateReport(
     circuitId: string,
@@ -189,18 +189,18 @@ export class FinancialReportsService {
 
     this.logger.log(`Relatório financeiro ${form.toUpperCase()} gerado — eventId=${eventId}, circuitId=${circuitId}`);
 
-    void this.auditLogService
-      .log('EXPORT', 'FinancialReport', eventId, user.sub, {
-        oldValues: null,
-        newValues: {
-          form,
-          eventId,
-          circuitId,
-          totalReceived: data.totalReceived,
-          totalExpenses: data.totalExpenses,
-        },
-      })
-      .catch((err: unknown) => this.logger.error({ err }, 'Falha ao gravar audit log de relatório financeiro'));
+    await this.auditRecorder.recordExport({
+      entity: 'FinancialReport',
+      entityId: eventId,
+      userId: user.sub,
+      metadata: {
+        form,
+        eventId,
+        circuitId,
+        totalReceived: data.totalReceived,
+        totalExpenses: data.totalExpenses,
+      },
+    });
 
     return { buffer, eventTitle: event.title };
   }

@@ -5,7 +5,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { PDF_CONTENT_TYPE, XLSX_CONTENT_TYPE } from '../common/export/export.constants';
 import { PdfService } from '../common/pdf/pdf.service';
@@ -67,15 +67,19 @@ describe('RefundsService', () => {
       delete: jest.Mock;
       aggregate: jest.Mock;
     };
-    auditLog: { create: jest.Mock };
     user: { findUnique: jest.Mock };
     $executeRaw: jest.Mock;
     $transaction: jest.Mock;
   };
   let pdfService: { generateRefundsSummaryPdf: jest.Mock };
   let xlsxService: { generateRefundsSummary: jest.Mock };
+  let auditRecorder: { record: jest.Mock; recordExport: jest.Mock };
 
   beforeEach(async () => {
+    auditRecorder = {
+      record: jest.fn().mockResolvedValue(undefined),
+      recordExport: jest.fn().mockResolvedValue(undefined),
+    };
     prismaClient = {
       event: { findUnique: jest.fn() },
       congregation: { findUnique: jest.fn() },
@@ -88,7 +92,6 @@ describe('RefundsService', () => {
         delete: jest.fn(),
         aggregate: jest.fn(),
       },
-      auditLog: { create: jest.fn() },
       user: { findUnique: jest.fn() },
       $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn((cb: (tx: typeof prismaClient) => Promise<unknown>) => cb(prismaClient)),
@@ -101,20 +104,7 @@ describe('RefundsService', () => {
       providers: [
         RefundsService,
         { provide: PrismaService, useValue: { client: prismaClient } },
-        {
-          provide: AuditLogService,
-          useValue: {
-            buildCreateData: jest.fn(
-              (action: string, entity: string, entityId: string, userId: string, details: unknown) => ({
-                action,
-                entity,
-                entityId,
-                userId,
-                details,
-              }),
-            ),
-          },
-        },
+        { provide: AuditRecorder, useValue: auditRecorder },
         { provide: PdfService, useValue: pdfService },
         { provide: XlsxService, useValue: xlsxService },
       ],
@@ -359,7 +349,8 @@ describe('RefundsService', () => {
       expect(result.amount).toBe('100.00');
       expect(result.congregationName).toBe('Jardim Paulista');
       expect(prismaClient.$executeRaw).toHaveBeenCalledTimes(1);
-      expect(prismaClient.auditLog.create).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledWith(prismaClient, expect.anything());
     });
 
     it('recusa valor maior que o saldo pendente com 422', async () => {
@@ -529,7 +520,8 @@ describe('RefundsService', () => {
       await service.remove(REFUND_ID, circuitCoordinator);
 
       expect(prismaClient.refund.delete).toHaveBeenCalledWith({ where: { id: REFUND_ID } });
-      expect(prismaClient.auditLog.create).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledWith(prismaClient, expect.anything());
     });
 
     it('recusa papel de congregação, mesmo na própria, sem consultar nem apagar', async () => {
@@ -600,6 +592,18 @@ describe('RefundsService', () => {
       expect(result.contentType).toBe(PDF_CONTENT_TYPE);
       expect(result.filename).toBe(`devolucoes-${EVENT_ID}.pdf`);
       expect(pdfService.generateRefundsSummaryPdf).toHaveBeenCalledTimes(1);
+    });
+
+    it('registra a exportação e não devolve o arquivo se o registro falhar', async () => {
+      auditRecorder.recordExport.mockRejectedValue(new Error('sem registro'));
+
+      await expect(service.exportSummary(EVENT_ID, circuitCoordinator, {})).rejects.toThrow('sem registro');
+      expect(auditRecorder.recordExport).toHaveBeenCalledWith({
+        entity: 'RefundsSummary',
+        entityId: EVENT_ID,
+        userId: circuitCoordinator.sub,
+        metadata: { eventId: EVENT_ID, circuitId: CIRCUIT_ID, format: 'xlsx', totalCongregations: 0 },
+      });
     });
   });
 });

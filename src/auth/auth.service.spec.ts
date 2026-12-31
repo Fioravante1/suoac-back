@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { EmailSender } from '../common/email/email-sender';
 import { HashingService } from '../common/hashing/hashing.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
@@ -99,7 +99,7 @@ describe('AuthService', () => {
   let loginThrottleMock: { registerAttempt: jest.Mock; clear: jest.Mock; logKeyFor: jest.Mock };
   let jwtServiceMock: jest.Mocked<Pick<JwtService, 'signAsync' | 'verifyAsync'>>;
   let prismaMock: DeepMockProxy<PrismaClientType>;
-  let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
+  let auditMock: jest.Mocked<Pick<AuditRecorder, 'record'>>;
   let txMock: DeepMockProxy<PrismaClientType>;
   let committedAttempts: unknown[];
   let emailSenderMock: jest.Mocked<Pick<EmailSender, 'send'>>;
@@ -122,8 +122,8 @@ describe('AuthService', () => {
       logKeyFor: jest.fn().mockReturnValue('abc123def456'),
     };
 
-    auditLogMock = {
-      log: jest.fn().mockResolvedValue(undefined),
+    auditMock = {
+      record: jest.fn().mockResolvedValue(undefined),
     };
 
     emailSenderMock = { send: jest.fn().mockResolvedValue(undefined) };
@@ -144,6 +144,7 @@ describe('AuthService', () => {
     // para provar que essas leituras e escritas acontecem dentro da transação.
     txMock = mockDeep<PrismaClientType>();
     txMock.passwordChangeAttempt.findMany.mockResolvedValue([]);
+    txMock.session.deleteMany.mockResolvedValue({ count: 0 });
     // Como o banco: as escritas da transação interativa só valem se o callback resolve. Se rejeitar,
     // são descartadas — então lançar a exceção dentro do callback desfaria o registro do erro.
     committedAttempts = [];
@@ -184,7 +185,7 @@ describe('AuthService', () => {
         { provide: JwtService, useValue: jwtServiceMock },
         { provide: ConfigService, useValue: configMock },
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
         { provide: EmailSender, useValue: emailSenderMock },
         { provide: LoginThrottleService, useValue: loginThrottleMock },
       ],
@@ -652,7 +653,7 @@ describe('AuthService', () => {
       hashingMock.verify.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
       hashingMock.hash.mockResolvedValue('novo-hash');
       jwtServiceMock.signAsync.mockResolvedValueOnce('new-access-token').mockResolvedValueOnce('new-refresh-token');
-      prismaMock.user.update.mockResolvedValue(user as never);
+      txMock.user.update.mockResolvedValue(user as never);
 
       const result = await service.changePassword(
         USER_ID,
@@ -812,7 +813,7 @@ describe('AuthService', () => {
       hashingMock.verify.mockResolvedValueOnce(true).mockResolvedValueOnce(false); // atual ok, nova != atual
       hashingMock.hash.mockResolvedValue('novo-hash');
       jwtServiceMock.signAsync.mockResolvedValueOnce('new-access-token').mockResolvedValueOnce('new-refresh-token');
-      prismaMock.user.update.mockResolvedValue({
+      txMock.user.update.mockResolvedValue({
         ...user,
         passwordHash: 'novo-hash',
         mustChangePassword: false,
@@ -835,7 +836,7 @@ describe('AuthService', () => {
 
       await service.changePassword(USER_ID, dto);
 
-      expect(prismaMock.user.update).toHaveBeenCalledWith({
+      expect(txMock.user.update).toHaveBeenCalledWith({
         where: { id: USER_ID },
         data: {
           passwordHash: 'novo-hash',
@@ -853,7 +854,7 @@ describe('AuthService', () => {
 
       // Duas transações: a da senha atual (lock + janela) e a da troca em si.
       expect(prismaMock.$transaction).toHaveBeenCalledTimes(2);
-      expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
+      expect(txMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
       expect(prismaMock.session.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ userId: USER_ID, refreshTokenHash: hashOf('new-refresh-token') }) as object,
       });
@@ -867,7 +868,7 @@ describe('AuthService', () => {
       // Calcular `versao + 1` em memória faria duas trocas concorrentes lerem o
       // mesmo valor e gravarem o mesmo incremento, e a segunda não revogaria a
       // sessão da primeira.
-      expect(prismaMock.user.update).toHaveBeenCalledWith(
+      expect(txMock.user.update).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ sessionVersion: { increment: 1 } }) }),
       );
     });
@@ -899,12 +900,13 @@ describe('AuthService', () => {
 
       await service.changePassword(USER_ID, dto);
 
-      expect(auditLogMock.log).toHaveBeenCalledWith(
-        'UPDATE',
-        'User',
-        USER_ID,
-        USER_ID,
+      expect(auditMock.record).toHaveBeenCalledWith(
+        txMock,
         expect.objectContaining({
+          action: 'UPDATE',
+          entity: 'User',
+          entityId: USER_ID,
+          userId: USER_ID,
           newValues: { mustChangePassword: false, revokeOtherSessions: true, revokedSessionsCount: 0 },
         }),
       );
@@ -912,15 +914,15 @@ describe('AuthService', () => {
 
     it('deve devolver como revokedSessionsCount o que o delete das outras sessoes ativas apagou', async () => {
       arrangeSuccess();
-      prismaMock.session.deleteMany.mockResolvedValueOnce({ count: 3 });
+      txMock.session.deleteMany.mockResolvedValueOnce({ count: 3 });
 
       const result = await service.changePassword(USER_ID, dto, false, SESSION_ID);
 
       expect(result.revokedSessionsCount).toBe(3);
-      expect(prismaMock.session.deleteMany).toHaveBeenNthCalledWith(1, {
+      expect(txMock.session.deleteMany).toHaveBeenNthCalledWith(1, {
         where: { userId: USER_ID, expiresAt: { gt: expect.any(Date) as Date }, id: { not: SESSION_ID } },
       });
-      expect(prismaMock.session.deleteMany).toHaveBeenNthCalledWith(2, { where: { userId: USER_ID } });
+      expect(txMock.session.deleteMany).toHaveBeenNthCalledWith(2, { where: { userId: USER_ID } });
     });
 
     it('deve devolver changedAt igual ao passwordChangedAt gravado', async () => {
@@ -928,7 +930,7 @@ describe('AuthService', () => {
 
       const result = await service.changePassword(USER_ID, dto);
 
-      const data = (prismaMock.user.update.mock.calls[0]?.[0] as { data: { passwordChangedAt: Date } }).data;
+      const data = (txMock.user.update.mock.calls[0]?.[0] as { data: { passwordChangedAt: Date } }).data;
       expect(result.changedAt).toBe(data.passwordChangedAt);
     });
 
@@ -938,8 +940,8 @@ describe('AuthService', () => {
       const result = await service.changePassword(USER_ID, { ...dto, revokeOtherSessions: false }, false, SESSION_ID);
 
       expect(result.revokedSessionsCount).toBe(0);
-      expect(prismaMock.session.deleteMany).not.toHaveBeenCalledWith({ where: { userId: USER_ID } });
-      expect(prismaMock.user.update).toHaveBeenCalledWith({
+      expect(txMock.session.deleteMany).not.toHaveBeenCalledWith({ where: { userId: USER_ID } });
+      expect(txMock.user.update).toHaveBeenCalledWith({
         where: { id: USER_ID },
         data: {
           passwordHash: 'novo-hash',
@@ -947,7 +949,7 @@ describe('AuthService', () => {
           passwordChangedAt: expect.any(Date) as Date,
         },
       });
-      expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({
+      expect(txMock.session.deleteMany).toHaveBeenCalledWith({
         where: { userId: USER_ID, id: { in: [SESSION_ID] } },
       });
     });
@@ -957,7 +959,7 @@ describe('AuthService', () => {
 
       await service.changePassword(USER_ID, { ...dto, revokeOtherSessions: false });
 
-      expect(prismaMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID, id: { in: [] } } });
+      expect(txMock.session.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID, id: { in: [] } } });
     });
 
     it('deve limpar as tentativas de senha errada no sucesso', async () => {
@@ -965,7 +967,7 @@ describe('AuthService', () => {
 
       await service.changePassword(USER_ID, dto);
 
-      expect(prismaMock.passwordChangeAttempt.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
+      expect(txMock.passwordChangeAttempt.deleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
     });
 
     it('deve enviar o aviso de seguranca informando se as outras sessoes foram desconectadas', async () => {

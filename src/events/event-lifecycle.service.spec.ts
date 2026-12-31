@@ -1,6 +1,6 @@
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { EventStatus } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
@@ -35,31 +35,31 @@ function buildSnapshot(overrides: Partial<EventSnapshot> = {}): EventSnapshot {
 describe('EventLifecycleService', () => {
   let service: EventLifecycleService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
-  let auditLogMock: DeepMockProxy<AuditLogService>;
+  let auditMock: DeepMockProxy<AuditRecorder>;
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
-    auditLogMock = mockDeep<AuditLogService>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
+    auditMock = mockDeep<AuditRecorder>();
 
     const moduleRef = await Test.createTestingModule({
       providers: [
         EventLifecycleService,
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
       ],
     }).compile();
 
     service = moduleRef.get(EventLifecycleService);
 
     prismaMock.event.findMany.mockResolvedValue([]);
-    prismaMock.$transaction.mockResolvedValue([{ count: 0 }, { count: 0 }]);
+    prismaMock.event.updateMany.mockResolvedValue({ count: 1 });
   });
 
   describe('runAutoTransitions', () => {
     it('deve encerrar inscrições de eventos OPEN com prazo de inscrição expirado', async () => {
       const now = new Date('2026-08-27T12:00:00Z');
       prismaMock.event.findMany.mockResolvedValueOnce([buildSnapshot()] as never).mockResolvedValueOnce([] as never);
-      prismaMock.$transaction.mockResolvedValueOnce([{ count: 1 }, { count: 1 }] as never);
 
       const result = await service.runAutoTransitions(now);
 
@@ -84,7 +84,6 @@ describe('EventLifecycleService', () => {
           buildSnapshot({ id: 'e1e2e3e4-0000-0000-0000-000000000002', registrationDeadline: otherDeadline }),
         ] as never)
         .mockResolvedValueOnce([] as never);
-      prismaMock.$transaction.mockResolvedValueOnce([{ count: 1 }, { count: 1 }, { count: 2 }] as never);
 
       const result = await service.runAutoTransitions(new Date('2026-08-27T12:00:00Z'));
 
@@ -97,11 +96,12 @@ describe('EventLifecycleService', () => {
 
     it('não deve contar o evento que mudou de status entre a leitura e a escrita', async () => {
       prismaMock.event.findMany.mockResolvedValueOnce([buildSnapshot()] as never).mockResolvedValueOnce([] as never);
-      prismaMock.$transaction.mockResolvedValueOnce([{ count: 0 }, { count: 1 }] as never);
+      prismaMock.event.updateMany.mockResolvedValue({ count: 0 });
 
       const result = await service.runAutoTransitions(new Date('2026-08-27T12:00:00Z'));
 
       expect(result.closed).toBe(0);
+      expect(auditMock.recordMany).toHaveBeenCalledWith(prismaMock, []);
     });
 
     it('deve finalizar eventos cujo último dia já passou, a partir do dia seguinte', async () => {
@@ -109,7 +109,6 @@ describe('EventLifecycleService', () => {
       prismaMock.event.findMany
         .mockResolvedValueOnce([] as never)
         .mockResolvedValueOnce([buildSnapshot({ status: EventStatus.CLOSED })] as never);
-      prismaMock.$transaction.mockResolvedValueOnce([{ count: 1 }, { count: 1 }] as never);
 
       const result = await service.runAutoTransitions(now);
 
@@ -160,15 +159,20 @@ describe('EventLifecycleService', () => {
 
     it('deve gravar audit log de sistema (sem userId) para cada evento transicionado', async () => {
       prismaMock.event.findMany.mockResolvedValueOnce([buildSnapshot()] as never).mockResolvedValueOnce([] as never);
-      prismaMock.$transaction.mockResolvedValueOnce([{ count: 1 }, { count: 1 }] as never);
 
       await service.runAutoTransitions(new Date('2026-08-27T12:00:00Z'));
 
-      expect(auditLogMock.buildCreateData).toHaveBeenCalledWith('UPDATE', 'Event', EVENT_ID, null, {
-        oldValues: { status: EventStatus.OPEN },
-        newValues: { status: EventStatus.CLOSED },
-        actor: { type: 'SYSTEM', job: 'event-lifecycle', reason: 'REGISTRATION_DEADLINE_EXPIRED' },
-      });
+      expect(auditMock.recordMany).toHaveBeenCalledWith(prismaMock, [
+        {
+          action: 'UPDATE',
+          entity: 'Event',
+          entityId: EVENT_ID,
+          userId: null,
+          oldValues: { status: EventStatus.OPEN },
+          newValues: { status: EventStatus.CLOSED },
+          actor: { type: 'SYSTEM', job: 'event-lifecycle', reason: 'REGISTRATION_DEADLINE_EXPIRED' },
+        },
+      ]);
     });
 
     it('não deve abrir transação quando não há eventos elegíveis', async () => {

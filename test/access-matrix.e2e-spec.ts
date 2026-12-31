@@ -1,5 +1,4 @@
 import request from 'supertest';
-import { AuditLogService } from '../src/audit-log/audit-log.service';
 import type { AccessPolicy } from '../src/auth/access-policy.util';
 import { EncryptionService } from '../src/common/encryption/encryption.service';
 import { type AppRoute, describePolicyProblems, listAppRoutes } from '../src/common/http-testing/list-app-routes';
@@ -56,8 +55,6 @@ describe('Matriz de papel e isolamento de todas as rotas (e2e)', () => {
   // Um cenário só para a suíte: quem grava devolve o banco à cópia tirada aqui, já com as sessões abertas.
   beforeAll(async () => {
     ctx = await createTestApp();
-    // A auditoria sem espera ainda estaria gravando quando o cenário é devolvido, e não é o assunto aqui.
-    jest.spyOn(ctx.app.get(AuditLogService), 'log').mockResolvedValue(undefined);
     routes = listAppRoutes(ctx.app);
 
     await truncateAllTables(ctx.prisma);
@@ -72,7 +69,6 @@ describe('Matriz de papel e isolamento de todas as rotas (e2e)', () => {
   });
 
   afterAll(async () => {
-    jest.restoreAllMocks();
     await dropSnapshot(ctx.prisma);
     await ctx.close();
   });

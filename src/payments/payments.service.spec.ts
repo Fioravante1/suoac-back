@@ -7,7 +7,7 @@ import {
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { CongregationEventStatusService } from '../congregation-event-status/congregation-event-status.service';
 import { PdfService } from '../common/pdf/pdf.service';
 import { XlsxService } from '../common/xlsx/xlsx.service';
@@ -133,18 +133,10 @@ describe('PaymentsService', () => {
         { provide: PdfService, useValue: pdfServiceMock },
         { provide: XlsxService, useValue: xlsxServiceMock },
         {
-          provide: AuditLogService,
+          provide: AuditRecorder,
           useValue: {
-            log: jest.fn().mockResolvedValue(undefined),
-            buildCreateData: jest.fn(
-              (action: string, entity: string, entityId: string, userId: string, details: unknown) => ({
-                action,
-                entity,
-                entityId,
-                userId,
-                details,
-              }),
-            ),
+            record: jest.fn().mockResolvedValue(undefined),
+            recordExport: jest.fn().mockResolvedValue(undefined),
           },
         },
       ],
@@ -171,7 +163,6 @@ describe('PaymentsService', () => {
       prismaMock.eventPassenger.findUnique.mockResolvedValue(ep as never);
       prismaMock.payment.create.mockResolvedValue(createdPayment as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       const result = await service.create(EP_ID, user, { amount: 25, paidAt: PAST_DATE });
 
@@ -211,7 +202,6 @@ describe('PaymentsService', () => {
       prismaMock.eventPassenger.findUnique.mockResolvedValue(ep as never);
       prismaMock.payment.create.mockResolvedValue(createdPayment as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       await service.create(EP_ID, user, { amount: 25, paidAt: PAST_DATE });
 
@@ -234,7 +224,6 @@ describe('PaymentsService', () => {
       prismaMock.eventPassenger.findUnique.mockResolvedValue(ep as never);
       prismaMock.payment.create.mockResolvedValue(createdPayment as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       const result = await service.create(EP_ID, user, { amount: 25, paidAt: PAST_DATE });
 
@@ -287,7 +276,6 @@ describe('PaymentsService', () => {
       prismaMock.eventPassenger.findUnique.mockResolvedValue(ep as never);
       prismaMock.payment.create.mockResolvedValue(createdPayment as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       const result = await service.create(EP_ID, user, { amount: 25, paidAt: PAST_DATE });
 
@@ -619,11 +607,13 @@ describe('PaymentsService', () => {
     it('deve registrar audit log de EXPORT', async () => {
       const user = buildUser({ role: 'CIRCUIT_COORDINATOR', congregationId: null });
       mockReceiptData();
-      const auditSpy = jest.spyOn(service['auditLogService'], 'log');
+      const auditSpy = jest.spyOn(service['auditRecorder'], 'recordExport');
 
       await service.generateReceipt(CIRCUIT_ID, EVENT_ID, user, CONGREGATION_ID);
 
-      expect(auditSpy).toHaveBeenCalledWith('EXPORT', 'PaymentReceipt', EVENT_ID, user.sub, expect.anything());
+      expect(auditSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ entity: 'PaymentReceipt', entityId: EVENT_ID, userId: user.sub }),
+      );
     });
 
     it('deve lançar BadRequestException quando role de circuito não informa congregationId', async () => {
@@ -698,7 +688,6 @@ describe('PaymentsService', () => {
       prismaMock.payment.delete.mockResolvedValue(payment as never);
       prismaMock.eventPassenger.findUnique.mockResolvedValue(payment.eventPassenger as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       await service.remove(PAYMENT_ID, user);
 
@@ -719,7 +708,6 @@ describe('PaymentsService', () => {
       prismaMock.payment.delete.mockResolvedValue(payment as never);
       prismaMock.eventPassenger.findUnique.mockResolvedValue(payment.eventPassenger as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       await service.remove(PAYMENT_ID, user);
 
@@ -740,7 +728,6 @@ describe('PaymentsService', () => {
       prismaMock.payment.delete.mockResolvedValue(payment as never);
       prismaMock.eventPassenger.findUnique.mockResolvedValue(payment.eventPassenger as never);
       prismaMock.eventPassenger.update.mockResolvedValue({} as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       await service.remove(PAYMENT_ID, user);
 

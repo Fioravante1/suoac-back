@@ -4,7 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { mockDeep, mockReset } from 'jest-mock-extended';
 import request from 'supertest';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { SeatAllocationService } from '../buses/seat-allocation.service';
@@ -36,7 +36,7 @@ describe('PATCH /event-passengers/:id/days/:eventDayId/seat — contrato HTTP', 
       providers: [
         SeatReassignmentService,
         SeatAllocationService,
-        AuditLogService,
+        AuditRecorder,
         { provide: EventPassengersService, useValue: {} },
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: JwtService, useValue: jwtService },

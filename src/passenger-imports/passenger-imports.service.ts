@@ -7,7 +7,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { SeatAllocationService } from '../buses/seat-allocation.service';
 import {
@@ -74,7 +74,7 @@ export class PassengerImportsService {
     private readonly prisma: PrismaService,
     private readonly encryption: EncryptionService,
     private readonly congregationEventStatusService: CongregationEventStatusService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly seatAllocationService: SeatAllocationService,
   ) {}
 
@@ -210,14 +210,16 @@ export class PassengerImportsService {
       select: { id: true, rgHash: true },
     });
 
-    await tx.auditLog.createMany({
-      data: created.map(({ id }) =>
-        this.auditLogService.buildCreateData('CREATE', 'Passenger', id, user.sub, {
-          oldValues: null,
-          newValues: { congregationId, source: 'PASSENGER_IMPORT' },
-        }),
-      ),
-    });
+    await this.auditRecorder.recordMany(
+      tx,
+      created.map(({ id }) => ({
+        action: 'CREATE',
+        entity: 'Passenger',
+        entityId: id,
+        userId: user.sub,
+        newValues: { congregationId, source: 'PASSENGER_IMPORT' },
+      })),
+    );
 
     return created;
   }
@@ -293,22 +295,24 @@ export class PassengerImportsService {
     await tx.eventPassengerDay.createMany({
       data: enrollments.flatMap(({ id }) => dayIds.map((eventDayId) => ({ eventPassengerId: id, eventDayId }))),
     });
-    await tx.auditLog.createMany({
-      data: enrollments.map(({ id, passengerId }) =>
-        this.auditLogService.buildCreateData('CREATE', 'EventPassenger', id, user.sub, {
-          oldValues: null,
-          newValues: {
-            eventId,
-            congregationId,
-            passengerId,
-            dayIds,
-            totalAmount,
-            paymentStatus: PaymentStatus.PENDING,
-            source: 'PASSENGER_IMPORT',
-          },
-        }),
-      ),
-    });
+    await this.auditRecorder.recordMany(
+      tx,
+      enrollments.map(({ id, passengerId }) => ({
+        action: 'CREATE',
+        entity: 'EventPassenger',
+        entityId: id,
+        userId: user.sub,
+        newValues: {
+          eventId,
+          congregationId,
+          passengerId,
+          dayIds,
+          totalAmount,
+          paymentStatus: PaymentStatus.PENDING,
+          source: 'PASSENGER_IMPORT',
+        },
+      })),
+    );
     await this.seatAllocationService.fillFreeSeats(tx, dayIds, 'REGISTRATION', user.sub);
 
     return enrollments.map(({ id }) => id);

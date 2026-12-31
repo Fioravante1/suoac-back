@@ -10,7 +10,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { AuthService } from '../auth/auth.service';
 import { LoginThrottleService } from '../auth/login-throttle.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -135,7 +135,7 @@ describe('InvitationsService', () => {
   let emailSenderMock: jest.Mocked<Pick<EmailSender, 'send'>>;
   let authServiceMock: jest.Mocked<Pick<AuthService, 'issueSession'>>;
   let loginThrottleMock: { registerAttempt: jest.Mock; clear: jest.Mock };
-  let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
+  let auditMock: jest.Mocked<Pick<AuditRecorder, 'record'>>;
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
@@ -151,7 +151,7 @@ describe('InvitationsService', () => {
       registerAttempt: jest.fn().mockResolvedValue(undefined),
       clear: jest.fn().mockResolvedValue({ count: 1 }),
     };
-    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
+    auditMock = { record: jest.fn().mockResolvedValue(undefined) };
 
     const module = await Test.createTestingModule({
       providers: [
@@ -161,7 +161,7 @@ describe('InvitationsService', () => {
         { provide: EmailSender, useValue: emailSenderMock },
         { provide: AuthService, useValue: authServiceMock },
         { provide: LoginThrottleService, useValue: loginThrottleMock },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
         { provide: ConfigService, useValue: { get: jest.fn().mockReturnValue(FRONTEND_URL) } },
       ],
     }).compile();
@@ -471,7 +471,10 @@ describe('InvitationsService', () => {
       await service.accept(TOKEN, dto);
       await flushPendingWork();
 
-      expect(auditLogMock.log).toHaveBeenCalledWith('CREATE', 'User', NEW_USER_ID, NEW_USER_ID, expect.anything());
+      expect(auditMock.record).toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({ action: 'CREATE', entity: 'User', entityId: NEW_USER_ID, userId: NEW_USER_ID }),
+      );
     });
 
     it('deve lançar 409 com código próprio quando o e-mail já tem conta', async () => {

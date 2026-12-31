@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { PrismaClient } from '../generated/prisma/client';
 import { EventStatus } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
@@ -10,20 +10,12 @@ import { EventRetentionService } from './event-retention.service';
 describe('EventRetentionService', () => {
   let service: EventRetentionService;
   let prisma: DeepMockProxy<PrismaClient>;
-  let auditLogService: { buildCreateData: jest.Mock };
+  let auditRecorder: { recordMany: jest.Mock };
 
   beforeEach(async () => {
     prisma = mockDeep<PrismaClient>();
-    auditLogService = {
-      buildCreateData: jest.fn(
-        (action: string, entity: string, entityId: string, userId: string | null, details: unknown) => ({
-          action,
-          entity,
-          entityId,
-          userId,
-          details,
-        }),
-      ),
+    auditRecorder = {
+      recordMany: jest.fn().mockResolvedValue(undefined),
     };
 
     prisma.$transaction.mockImplementation(async (arg: unknown) => {
@@ -37,7 +29,7 @@ describe('EventRetentionService', () => {
       providers: [
         EventRetentionService,
         { provide: PrismaService, useValue: { client: prisma } },
-        { provide: AuditLogService, useValue: auditLogService },
+        { provide: AuditRecorder, useValue: auditRecorder },
       ],
     }).compile();
 
@@ -91,7 +83,6 @@ describe('EventRetentionService', () => {
       { id: 'event-can-1', status: EventStatus.CANCELLED, circuitId: 'circuit-1' },
     ] as never);
     prisma.event.deleteMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 1 });
-    prisma.auditLog.createMany.mockResolvedValue({ count: 2 });
 
     const result = await service.purgeExpiredEvents(new Date('2026-12-16T15:00:00.000Z'));
 
@@ -102,12 +93,26 @@ describe('EventRetentionService', () => {
     expect(prisma.event.deleteMany).toHaveBeenNthCalledWith(2, {
       where: { id: 'event-can-1', status: EventStatus.CANCELLED },
     });
-    expect(prisma.auditLog.createMany).toHaveBeenCalledTimes(1);
-    expect(auditLogService.buildCreateData).toHaveBeenCalledWith('DELETE', 'Event', 'event-fin-1', null, {
-      oldValues: { status: EventStatus.FINISHED, circuitId: 'circuit-1' },
-      newValues: null,
-      actor: { type: 'SYSTEM', job: 'event-retention-purge', retentionYears: 2 },
-    });
+    const actor = { type: 'SYSTEM', job: 'event-retention-purge', retentionYears: 2 };
+    expect(auditRecorder.recordMany).toHaveBeenCalledTimes(1);
+    expect(auditRecorder.recordMany).toHaveBeenCalledWith(prisma, [
+      {
+        action: 'DELETE',
+        entity: 'Event',
+        entityId: 'event-fin-1',
+        userId: null,
+        oldValues: { status: EventStatus.FINISHED, circuitId: 'circuit-1' },
+        actor,
+      },
+      {
+        action: 'DELETE',
+        entity: 'Event',
+        entityId: 'event-can-1',
+        userId: null,
+        oldValues: { status: EventStatus.CANCELLED, circuitId: 'circuit-1' },
+        actor,
+      },
+    ]);
     expect(warnSpy).toHaveBeenCalledTimes(2);
   });
 
@@ -119,19 +124,14 @@ describe('EventRetentionService', () => {
     ] as never);
     // Apenas o primeiro foi removido por esta instância; o segundo já havia sido removido por outra.
     prisma.event.deleteMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
-    prisma.auditLog.createMany.mockResolvedValue({ count: 1 });
 
     const result = await service.purgeExpiredEvents(new Date('2026-12-16T15:00:00.000Z'));
 
     expect(result).toEqual({ purged: 1, finished: 1, cancelled: 0 });
-    expect(auditLogService.buildCreateData).toHaveBeenCalledTimes(1);
-    expect(auditLogService.buildCreateData).toHaveBeenCalledWith(
-      'DELETE',
-      'Event',
-      'event-fin-1',
-      null,
-      expect.any(Object),
-    );
+    expect(auditRecorder.recordMany).toHaveBeenCalledTimes(1);
+    expect(auditRecorder.recordMany).toHaveBeenCalledWith(prisma, [
+      expect.objectContaining({ entityId: 'event-fin-1' }),
+    ]);
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('id=event-fin-1'));
   });
@@ -146,7 +146,7 @@ describe('EventRetentionService', () => {
     const result = await service.purgeExpiredEvents(new Date('2026-12-16T15:00:00.000Z'));
 
     expect(result).toEqual({ purged: 0, finished: 0, cancelled: 0 });
-    expect(prisma.auditLog.createMany).not.toHaveBeenCalled();
+    expect(auditRecorder.recordMany).not.toHaveBeenCalled();
     expect(warnSpy).not.toHaveBeenCalled();
   });
 

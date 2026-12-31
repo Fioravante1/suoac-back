@@ -5,7 +5,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import type { Prisma } from '../generated/prisma/client';
 import {
@@ -58,7 +58,7 @@ export class PaymentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly congregationEventStatusService: CongregationEventStatusService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly pdfService: PdfService,
     private readonly xlsxService: XlsxService,
   ) {}
@@ -108,11 +108,12 @@ export class PaymentsService {
         },
       });
 
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('CREATE', 'Payment', created.id, user.sub, {
-          oldValues: null,
-          newValues: created as unknown as Record<string, unknown>,
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'CREATE',
+        entity: 'Payment',
+        entityId: created.id,
+        userId: user.sub,
+        newValues: created,
       });
 
       return created;
@@ -288,12 +289,12 @@ export class PaymentsService {
 
     this.logger.log(`Recibo de pagamento gerado — eventId=${eventId}, congregationId=${scope}`);
 
-    void this.auditLogService
-      .log('EXPORT', 'PaymentReceipt', eventId, user.sub, {
-        oldValues: null,
-        newValues: { eventId, circuitId, congregationId: scope, totalReceived },
-      })
-      .catch((err: unknown) => this.logger.error({ err }, 'Falha ao gravar audit log de recibo'));
+    await this.auditRecorder.recordExport({
+      entity: 'PaymentReceipt',
+      entityId: eventId,
+      userId: user.sub,
+      metadata: { eventId, circuitId, congregationId: scope, totalReceived },
+    });
 
     return { buffer, congregationCode: congregation.code };
   }
@@ -365,12 +366,12 @@ export class PaymentsService {
 
     this.logger.log(`Extrato de pagamentos exportado — eventId=${eventId}, format=${format}, rows=${total}`);
 
-    void this.auditLogService
-      .log('EXPORT', 'EventPayments', eventId, user.sub, {
-        oldValues: null,
-        newValues: { eventId, circuitId, congregationId: scope ?? null, format, totalRows: total },
-      })
-      .catch((err: unknown) => this.logger.error({ err }, 'Falha ao gravar audit log de export'));
+    await this.auditRecorder.recordExport({
+      entity: 'EventPayments',
+      entityId: eventId,
+      userId: user.sub,
+      metadata: { eventId, circuitId, congregationId: scope ?? null, format, totalRows: total },
+    });
 
     const safeCode = congregation?.code ? `${congregation.code.replace(/[^a-zA-Z0-9_-]/g, '-')}-` : '';
     return {
@@ -423,11 +424,12 @@ export class PaymentsService {
           paymentStatus: paymentStatusFromAmounts(newPaidAmount, balance.totalAmount),
         },
       });
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('DELETE', 'Payment', id, user.sub, {
-          oldValues: payment as unknown as Record<string, unknown>,
-          newValues: null,
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'DELETE',
+        entity: 'Payment',
+        entityId: id,
+        userId: user.sub,
+        oldValues: payment,
       });
     });
 

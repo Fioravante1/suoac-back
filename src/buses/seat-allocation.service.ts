@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { Prisma } from '../generated/prisma/client';
 import type { SeatAssignment } from './interfaces/seat-assignment.interface';
 
@@ -22,7 +22,7 @@ const QUEUE_ORDER_SQL: Record<SeatQueueOrder, Prisma.Sql> = {
 export class SeatAllocationService {
   private readonly logger = new Logger(SeatAllocationService.name);
 
-  constructor(private readonly auditLogService: AuditLogService) {}
+  constructor(private readonly auditRecorder: AuditRecorder) {}
 
   /**
    * Trava os dias, em ordem fixa, para que duas operações não disputem a mesma poltrona. Dispensável
@@ -80,14 +80,17 @@ export class SeatAllocationService {
       return;
     }
 
-    await tx.auditLog.createMany({
-      data: assignments.map(({ eventPassengerDayId, ...seat }) =>
-        this.auditLogService.buildCreateData('UPDATE', 'EventPassengerDay', eventPassengerDayId, userId, {
-          oldValues: { busId: null, seatNumber: null },
-          newValues: seat,
-        }),
-      ),
-    });
+    await this.auditRecorder.recordMany(
+      tx,
+      assignments.map(({ eventPassengerDayId, ...seat }) => ({
+        action: 'UPDATE',
+        entity: 'EventPassengerDay',
+        entityId: eventPassengerDayId,
+        userId,
+        oldValues: { busId: null, seatNumber: null },
+        newValues: seat,
+      })),
+    );
 
     this.logger.log(`Poltronas alocadas — total=${assignments.length}, days=${dayIds.length}, order=${order}`);
   }

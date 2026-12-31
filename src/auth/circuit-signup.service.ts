@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { Prisma } from '../generated/prisma/client';
 import { EmailSender } from '../common/email/email-sender';
 import { HashingService } from '../common/hashing/hashing.service';
@@ -74,7 +74,7 @@ export class CircuitSignupService {
     private readonly hashingService: HashingService,
     private readonly emailSender: EmailSender,
     private readonly authService: AuthService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly loginThrottle: LoginThrottleService,
     config: ConfigService,
   ) {
@@ -181,13 +181,6 @@ export class CircuitSignupService {
 
     this.logger.log(`Autocadastro consolidado — circuitId=${user.circuitId} userId=${user.id}`);
 
-    void this.auditLogService
-      .log('CREATE', 'Circuit', user.circuitId, user.id, {
-        oldValues: null,
-        newValues: { circuitName: payload.circuit.name, congregations: payload.congregations.length, selfSignup: true },
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: user.circuitId }, 'Falha ao gravar audit log'));
-
     return session;
   }
 
@@ -277,7 +270,7 @@ export class CircuitSignupService {
 
         // O coordenador nasce ligado à própria congregação — é a primeira linha
         // da etapa 3, e é o que o desenho chama de "sua congregação".
-        return tx.user.create({
+        const coordinator = await tx.user.create({
           data: {
             name: payload.coordinator.name,
             email: payload.coordinator.email,
@@ -290,6 +283,20 @@ export class CircuitSignupService {
             termsVersion: payload.terms?.version,
           },
         });
+
+        await this.auditRecorder.record(tx, {
+          action: 'CREATE',
+          entity: 'Circuit',
+          entityId: circuit.id,
+          userId: coordinator.id,
+          newValues: {
+            circuitName: payload.circuit.name,
+            congregations: payload.congregations.length,
+            selfSignup: true,
+          },
+        });
+
+        return coordinator;
       });
     } catch (err: unknown) {
       throw this.translateConsolidationError(err, payload);

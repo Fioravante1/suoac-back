@@ -5,7 +5,7 @@ import { Test } from '@nestjs/testing';
 import type { FastifyRequest } from 'fastify';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import request from 'supertest';
-import { AuditLogService } from '../src/audit-log/audit-log.service';
+import { AuditRecorder } from '../src/audit-log/audit-recorder.service';
 import { CircuitOwnershipGuard } from '../src/auth/guards/circuit-ownership.guard';
 import { RolesGuard } from '../src/auth/guards/roles.guard';
 import type { JwtPayload } from '../src/auth/interfaces/jwt-payload.interface';
@@ -110,7 +110,7 @@ describe('Dias do evento: contrato HTTP e respostas de erro (e2e)', () => {
         EventsService,
         EventDaysService,
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditRecorder, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
         // Mesma ordem do AppModule: papel antes do isolamento por circuito.
         { provide: APP_GUARD, useClass: RolesGuard },
         { provide: APP_GUARD, useClass: CircuitOwnershipGuard },

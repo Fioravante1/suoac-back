@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { EmailSender } from '../common/email/email-sender';
 import { UserRole } from '../generated/prisma/enums';
@@ -39,13 +39,14 @@ describe('CongregationTeamService', () => {
     userCongregation: { deleteMany: jest.Mock; findFirst: jest.Mock };
     invitation: { findFirst: jest.Mock; create: jest.Mock; updateMany: jest.Mock };
     session: { deleteMany: jest.Mock };
-    auditLog: { create: jest.Mock };
     $executeRaw: jest.Mock;
     $transaction: jest.Mock;
   };
   let emailSender: { send: jest.Mock };
+  let auditRecorder: { record: jest.Mock };
 
   beforeEach(async () => {
+    auditRecorder = { record: jest.fn().mockResolvedValue(undefined) };
     prismaClient = {
       congregation: { findUnique: jest.fn() },
       user: {
@@ -64,7 +65,6 @@ describe('CongregationTeamService', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       session: { deleteMany: jest.fn() },
-      auditLog: { create: jest.fn() },
       $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn((cb: (tx: typeof prismaClient) => Promise<unknown>) => cb(prismaClient)),
     };
@@ -76,20 +76,7 @@ describe('CongregationTeamService', () => {
         CongregationTeamService,
         { provide: PrismaService, useValue: { client: prismaClient } },
         { provide: EmailSender, useValue: emailSender },
-        {
-          provide: AuditLogService,
-          useValue: {
-            buildCreateData: jest.fn(
-              (action: string, entity: string, entityId: string, userId: string, details: unknown) => ({
-                action,
-                entity,
-                entityId,
-                userId,
-                details,
-              }),
-            ),
-          },
-        },
+        { provide: AuditRecorder, useValue: auditRecorder },
         {
           provide: ConfigService,
           useValue: { get: jest.fn((key: string) => (key === 'FRONTEND_URL' ? 'http://localhost:3000' : undefined)) },
@@ -190,7 +177,8 @@ describe('CongregationTeamService', () => {
 
       expect(result.email).toBe('paulo@email.com');
       expect(prismaClient.$executeRaw).toHaveBeenCalledTimes(1);
-      expect(prismaClient.auditLog.create).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledWith(prismaClient, expect.anything());
       expect(emailSender.send).toHaveBeenCalledWith(
         expect.objectContaining({
           to: 'paulo@email.com',
@@ -283,7 +271,8 @@ describe('CongregationTeamService', () => {
           where: { id: 'inv-1', usedAt: null, revokedAt: null, declinedAt: null },
         }),
       );
-      expect(prismaClient.auditLog.create).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledWith(prismaClient, expect.anything());
       expect(emailSender.send).toHaveBeenCalledTimes(1);
     });
 
@@ -332,7 +321,8 @@ describe('CongregationTeamService', () => {
         data: { isActive: false, sessionVersion: { increment: 1 } },
       });
       expect(prismaClient.session.deleteMany).toHaveBeenCalledWith({ where: { userId: 'assist-1' } });
-      expect(prismaClient.auditLog.create).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledWith(prismaClient, expect.anything());
     });
 
     it('lança 404 quando não há assistente ativo', async () => {
@@ -364,7 +354,8 @@ describe('CongregationTeamService', () => {
           data: { revokedAt: expect.any(Date) },
         }),
       );
-      expect(prismaClient.auditLog.create).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledTimes(1);
+      expect(auditRecorder.record).toHaveBeenCalledWith(prismaClient, expect.anything());
     });
 
     it('lança 404 quando não há convite pendente', async () => {

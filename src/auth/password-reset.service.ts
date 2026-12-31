@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { EmailSender } from '../common/email/email-sender';
 import { normalizeEmail } from '../common/validators/email.transform';
 import { HashingService } from '../common/hashing/hashing.service';
@@ -40,7 +40,7 @@ export class PasswordResetService {
     private readonly prisma: PrismaService,
     private readonly hashingService: HashingService,
     private readonly emailSender: EmailSender,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly loginThrottle: LoginThrottleService,
     config: ConfigService,
   ) {
@@ -163,8 +163,8 @@ export class PasswordResetService {
 
     const passwordHash = await this.hashingService.hash(dto.newPassword);
 
-    await this.prisma.client.$transaction([
-      this.prisma.client.user.update({
+    await this.prisma.client.$transaction(async (tx) => {
+      await tx.user.update({
         where: { id: userId },
         data: {
           passwordHash,
@@ -172,26 +172,27 @@ export class PasswordResetService {
           passwordChangedAt: new Date(),
           sessionVersion: { increment: 1 },
         },
-      }),
-      this.prisma.client.session.deleteMany({ where: { userId } }),
+      });
+      await tx.session.deleteMany({ where: { userId } });
       // Redefinir pelo e-mail é a saída do bloqueio da troca voluntária (SUC-125).
-      this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId } }),
+      await tx.passwordChangeAttempt.deleteMany({ where: { userId } });
       // E também a da espera do login: quem prova a posse do e-mail entra logo em seguida (SUC-177).
-      this.loginThrottle.clear(user.email),
-      this.prisma.client.passwordResetRequest.update({
+      await this.loginThrottle.clear(user.email, tx);
+      await tx.passwordResetRequest.update({
         where: { id: request.id },
         data: { usedAt: new Date() },
-      }),
-    ]);
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'User',
+        entityId: userId,
+        userId,
+        newValues: { passwordReset: true, sessionsRevoked: true },
+      });
+    });
 
     this.logger.log(`Senha redefinida por link de recuperação — userId=${userId}`);
-
-    void this.auditLogService
-      .log('UPDATE', 'User', userId, userId, {
-        oldValues: null,
-        newValues: { passwordReset: true, sessionsRevoked: true },
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: userId }, 'Falha ao gravar audit log'));
   }
 
   /**

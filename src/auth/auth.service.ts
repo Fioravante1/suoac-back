@@ -10,7 +10,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { EmailSender } from '../common/email/email-sender';
 import { HashingService } from '../common/hashing/hashing.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -62,7 +62,7 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly emailSender: EmailSender,
     private readonly loginThrottle: LoginThrottleService,
   ) {
@@ -276,6 +276,7 @@ export class AuthService {
 
     const { updatedUser, revokedSessionsCount } = await this.applyPasswordChange({
       userId,
+      hadToChangePassword: user.mustChangePassword,
       newPasswordHash,
       changedAt,
       revokeOtherSessions,
@@ -294,13 +295,6 @@ export class AuthService {
     if (!user.mustChangePassword) {
       this.notifyPasswordChanged(user.email, user.name, userId, changedAt, revokeOtherSessions);
     }
-
-    void this.auditLogService
-      .log('UPDATE', 'User', userId, userId, {
-        oldValues: { mustChangePassword: user.mustChangePassword },
-        newValues: { mustChangePassword: false, revokeOtherSessions, revokedSessionsCount },
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: userId }, 'Falha ao gravar audit log'));
 
     return { ...session, revokedSessionsCount, changedAt };
   }
@@ -391,39 +385,56 @@ export class AuthService {
    */
   private async applyPasswordChange(params: {
     userId: string;
+    hadToChangePassword: boolean;
     newPasswordHash: string;
     changedAt: Date;
     revokeOtherSessions: boolean;
     currentSessionId?: string;
   }): Promise<{ updatedUser: SessionUser; revokedSessionsCount: number }> {
-    const { userId, newPasswordHash, changedAt, revokeOtherSessions, currentSessionId } = params;
+    const { userId, hadToChangePassword, newPasswordHash, changedAt, revokeOtherSessions, currentSessionId } = params;
     const data = { passwordHash: newPasswordHash, mustChangePassword: false, passwordChangedAt: changedAt };
 
-    if (!revokeOtherSessions) {
-      const [updatedUser] = await this.prisma.client.$transaction([
-        this.prisma.client.user.update({ where: { id: userId }, data }),
-        this.prisma.client.session.deleteMany({
-          where: { userId, id: { in: currentSessionId ? [currentSessionId] : [] } },
-        }),
-        this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId } }),
-      ]);
+    const auditEntry = {
+      action: 'UPDATE',
+      entity: 'User',
+      entityId: userId,
+      userId,
+      oldValues: { mustChangePassword: hadToChangePassword },
+    } as const;
 
-      return { updatedUser, revokedSessionsCount: 0 };
+    if (!revokeOtherSessions) {
+      return this.prisma.client.$transaction(async (tx) => {
+        const updatedUser = await tx.user.update({ where: { id: userId }, data });
+        await tx.session.deleteMany({
+          where: { userId, id: { in: currentSessionId ? [currentSessionId] : [] } },
+        });
+        await tx.passwordChangeAttempt.deleteMany({ where: { userId } });
+        await this.auditRecorder.record(tx, {
+          ...auditEntry,
+          newValues: { mustChangePassword: false, revokeOtherSessions, revokedSessionsCount: 0 },
+        });
+
+        return { updatedUser, revokedSessionsCount: 0 };
+      });
     }
 
-    const [revoked, updatedUser] = await this.prisma.client.$transaction([
-      this.prisma.client.session.deleteMany({
+    return this.prisma.client.$transaction(async (tx) => {
+      const { count: revokedSessionsCount } = await tx.session.deleteMany({
         where: this.otherActiveSessions(userId, currentSessionId, changedAt),
-      }),
-      this.prisma.client.user.update({
+      });
+      const updatedUser = await tx.user.update({
         where: { id: userId },
         data: { ...data, sessionVersion: { increment: 1 } },
-      }),
-      this.prisma.client.session.deleteMany({ where: { userId } }),
-      this.prisma.client.passwordChangeAttempt.deleteMany({ where: { userId } }),
-    ]);
+      });
+      await tx.session.deleteMany({ where: { userId } });
+      await tx.passwordChangeAttempt.deleteMany({ where: { userId } });
+      await this.auditRecorder.record(tx, {
+        ...auditEntry,
+        newValues: { mustChangePassword: false, revokeOtherSessions, revokedSessionsCount },
+      });
 
-    return { updatedUser, revokedSessionsCount: revoked.count };
+      return { updatedUser, revokedSessionsCount };
+    });
   }
 
   private lockedException(lockedUntil: Date): HttpException {

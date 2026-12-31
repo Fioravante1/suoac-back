@@ -6,7 +6,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { SeatAllocationService } from '../buses/seat-allocation.service';
 import {
@@ -128,7 +128,7 @@ export class EventPassengersService {
     private readonly passengersService: PassengersService,
     private readonly encryption: EncryptionService,
     private readonly congregationEventStatusService: CongregationEventStatusService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly seatAllocationService: SeatAllocationService,
     private readonly pdfService: PdfService,
     private readonly xlsxService: XlsxService,
@@ -255,11 +255,12 @@ export class EventPassengersService {
 
     const enrollment = await tx.eventPassenger.findUniqueOrThrow({ where: { id }, include: ENROLLMENT_WITH_SEATS });
 
-    await tx.auditLog.create({
-      data: this.auditLogService.buildCreateData('CREATE', 'EventPassenger', id, user.sub, {
-        oldValues: null,
-        newValues: enrollment as unknown as Record<string, unknown>,
-      }),
+    await this.auditRecorder.record(tx, {
+      action: 'CREATE',
+      entity: 'EventPassenger',
+      entityId: id,
+      userId: user.sub,
+      newValues: enrollment,
     });
 
     if (dto.payment) {
@@ -582,7 +583,7 @@ export class EventPassengersService {
 
     // Gera o binário antes de registrar o export (audit só após o arquivo existir).
     const buffer = await this.pdfService.generatePassengerList(data);
-    this.recordPassengerListExport('pdf', 'EventPassengerPdf', user.sub, auditMetadata);
+    await this.recordPassengerListExport('pdf', 'EventPassengerPdf', user.sub, auditMetadata);
 
     return { buffer, congregationCode };
   }
@@ -601,7 +602,7 @@ export class EventPassengersService {
     );
 
     const buffer = await this.xlsxService.generatePassengerList(data);
-    this.recordPassengerListExport('xlsx', 'EventPassengerXlsx', user.sub, auditMetadata);
+    await this.recordPassengerListExport('xlsx', 'EventPassengerXlsx', user.sub, auditMetadata);
 
     return { buffer, congregationCode };
   }
@@ -727,23 +728,23 @@ export class EventPassengersService {
     };
   }
 
-  /** Loga e grava o audit log de um export de listagem de inscritos (fire-and-forget). */
-  private recordPassengerListExport(
+  /** Loga e registra na auditoria um export de listagem de inscritos. */
+  private async recordPassengerListExport(
     format: ExportFormat,
-    entityType: string,
+    entity: 'EventPassengerPdf' | 'EventPassengerXlsx',
     userId: string,
     metadata: PassengerListExportAuditMetadata,
-  ): void {
+  ): Promise<void> {
     this.logger.log(
       `Listagem de inscritos exportada — eventId=${metadata.eventId}, format=${format}, total=${metadata.totalPassengers}, variant=${metadata.variant}`,
     );
 
-    void this.auditLogService
-      .log('EXPORT', entityType, metadata.eventId, userId, {
-        oldValues: null,
-        newValues: { ...metadata, format },
-      })
-      .catch((err: unknown) => this.logger.error({ err }, 'Falha ao gravar audit log de export'));
+    await this.auditRecorder.recordExport({
+      entity,
+      entityId: metadata.eventId,
+      userId,
+      metadata: { ...metadata, format },
+    });
   }
 
   /**
@@ -882,15 +883,9 @@ export class EventPassengersService {
     this.ensureEventOpen(ep.event.status);
     await this.congregationEventStatusService.ensureNotFinalized(ep.eventId, ep.congregationId, user, 'inscrições');
 
-    const { previous, updated } = await this.prisma.client.$transaction((tx) => this.replaceDays(tx, ep, dto, user));
+    const updated = await this.prisma.client.$transaction((tx) => this.replaceDays(tx, ep, dto, user));
 
     this.logger.log(`Dias da inscrição atualizados — id=${id}, days=${dto.dayIds.length}`);
-    void this.auditLogService
-      .log('UPDATE', 'EventPassenger', id, user.sub, {
-        oldValues: previous as unknown as Record<string, unknown>,
-        newValues: updated as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
     return this.toResponse(updated);
   }
 
@@ -905,7 +900,7 @@ export class EventPassengersService {
     target: { id: string; eventId: string },
     dto: UpdateEventPassengerDaysDto,
     user: JwtPayload,
-  ): Promise<{ previous: EnrollmentWithSeats; updated: EnrollmentWithSeats }> {
+  ): Promise<EnrollmentWithSeats> {
     const { id, eventId } = target;
     const event = await this.loadLockedOpenEvent(tx, eventId);
     const activeDayIds = new Set(event.eventDays.filter((d) => d.status === EventDayStatus.ACTIVE).map((d) => d.id));
@@ -941,7 +936,16 @@ export class EventPassengersService {
 
     const updated = await tx.eventPassenger.findUniqueOrThrow({ where: { id }, include: ENROLLMENT_WITH_SEATS });
 
-    return { previous, updated };
+    await this.auditRecorder.record(tx, {
+      action: 'UPDATE',
+      entity: 'EventPassenger',
+      entityId: id,
+      userId: user.sub,
+      oldValues: previous,
+      newValues: updated,
+    });
+
+    return updated;
   }
 
   async remove(id: string, user: JwtPayload): Promise<void> {
@@ -962,7 +966,7 @@ export class EventPassengersService {
     this.checkDeadlinePermission(ep.event.registrationDeadline, user.role);
     await this.congregationEventStatusService.ensureNotFinalized(ep.eventId, ep.congregationId, user, 'inscrições');
 
-    const removed = await this.prisma.client.$transaction(async (tx) => {
+    await this.prisma.client.$transaction(async (tx) => {
       await this.loadLockedOpenEvent(tx, ep.eventId);
 
       const current = await this.loadLockedEnrollment(tx, id);
@@ -972,19 +976,18 @@ export class EventPassengersService {
       await tx.eventPassenger.delete({ where: { id } });
       await this.seatAllocationService.fillFreeSeats(tx, dayIds, 'REGISTRATION', user.sub);
 
-      return current;
+      await this.auditRecorder.record(tx, {
+        action: 'DELETE',
+        entity: 'EventPassenger',
+        entityId: id,
+        userId: user.sub,
+        oldValues: current,
+      });
     });
 
     this.logger.warn(
       `Inscrição removida (hard-delete) — id=${id}, eventId=${ep.eventId}, passengerId=${ep.passengerId}`,
     );
-    void this.auditLogService
-      .log('DELETE', 'EventPassenger', id, user.sub, {
-        // Sem o cadastro da pessoa: o `passengerId` basta, e o cadastro continua existindo.
-        oldValues: { ...removed, passenger: undefined },
-        newValues: null,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
   }
 
   private async buildFinancialSummary(
@@ -1069,11 +1072,12 @@ export class EventPassengersService {
       },
     });
 
-    await tx.auditLog.create({
-      data: this.auditLogService.buildCreateData('CREATE', 'Payment', created.id, user.sub, {
-        oldValues: null,
-        newValues: created as unknown as Record<string, unknown>,
-      }),
+    await this.auditRecorder.record(tx, {
+      action: 'CREATE',
+      entity: 'Payment',
+      entityId: created.id,
+      userId: user.sub,
+      newValues: created,
     });
   }
 

@@ -5,7 +5,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import {
   checkCircuitOwnership,
@@ -30,7 +30,7 @@ export class CongregationEventStatusService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   async findByEvent(eventId: string, user: JwtPayload): Promise<CongregationEventStatusResponse[]> {
@@ -150,9 +150,8 @@ export class CongregationEventStatusService {
     const { previous, record } = await this.prisma.client.$transaction((tx) =>
       this.changeStatus(tx, eventId, congregationId, dto.status, user.sub),
     );
-    const entityId = record?.id ?? previous?.id;
 
-    if (!entityId) {
+    if (!previous && !record) {
       this.logger.debug(
         `Lista da congregação já estava pendente — eventId=${eventId}, congregationId=${congregationId}`,
       );
@@ -162,15 +161,6 @@ export class CongregationEventStatusService {
     this.logger.log(
       `Lista da congregação ${record ? 'finalizada' : 'reaberta'} — eventId=${eventId}, congregationId=${congregationId}`,
     );
-    void this.auditLogService
-      .log(previous ? 'UPDATE' : 'CREATE', 'CongregationEventStatus', entityId, user.sub, {
-        oldValues: previous as unknown as Record<string, unknown> | null,
-        newValues: (record ?? { status: CongregationListStatus.PENDING, eventId, congregationId }) as unknown as Record<
-          string,
-          unknown
-        >,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId }, 'Falha ao gravar audit log'));
 
     return this.toResponse(congregation, eventId, record);
   }
@@ -210,6 +200,14 @@ export class CongregationEventStatusService {
 
     if (status === CongregationListStatus.PENDING) {
       await tx.congregationEventStatus.delete({ where: { id: previous!.id } });
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'CongregationEventStatus',
+        entityId: previous!.id,
+        userId,
+        oldValues: previous,
+        newValues: { status: CongregationListStatus.PENDING, eventId, congregationId },
+      });
 
       return { previous, record: null };
     }
@@ -228,6 +226,14 @@ export class CongregationEventStatusService {
         finalizedById: userId,
         finalizedAt: new Date(),
       },
+    });
+    await this.auditRecorder.record(tx, {
+      action: previous ? 'UPDATE' : 'CREATE',
+      entity: 'CongregationEventStatus',
+      entityId: record.id,
+      userId,
+      oldValues: previous,
+      newValues: record,
     });
 
     return { previous, record };

@@ -8,7 +8,7 @@ import {
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { EncryptionService } from '../common/encryption/encryption.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -108,6 +108,7 @@ describe('PassengersService', () => {
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
     encryptionMock = {
       encrypt: jest.fn().mockReturnValue(ENCRYPTED_RG),
       decrypt: jest.fn().mockReturnValue(DECRYPTED_RG),
@@ -119,7 +120,7 @@ describe('PassengersService', () => {
         PassengersService,
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: EncryptionService, useValue: encryptionMock },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditRecorder, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
       ],
     }).compile();
 

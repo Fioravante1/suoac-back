@@ -394,5 +394,6 @@ describe('Papéis nas rotas de usuários e de circuitos (e2e)', () => {
     }
 
     expect(statuses).toEqual(statuses.map(() => 200));
+    expect(await ctx.prisma.auditLog.count({ where: { entity: 'User', action: 'UPDATE' } })).toBe(statuses.length);
   });
 });

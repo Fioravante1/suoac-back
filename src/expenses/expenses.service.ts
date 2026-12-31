@@ -6,7 +6,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import { formatMoney } from '../common/money/money.util';
@@ -38,7 +38,7 @@ export class ExpensesService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   async create(eventId: string, user: JwtPayload, dto: CreateExpenseDto): Promise<ExpenseResponse> {
@@ -66,11 +66,12 @@ export class ExpensesService {
         },
       });
 
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('CREATE', 'Expense', created.id, user.sub, {
-          oldValues: null,
-          newValues: created as unknown as Record<string, unknown>,
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'CREATE',
+        entity: 'Expense',
+        entityId: created.id,
+        userId: user.sub,
+        newValues: created,
       });
 
       return created;
@@ -177,11 +178,13 @@ export class ExpensesService {
     const updated = await this.prisma.client.$transaction(async (tx: Prisma.TransactionClient) => {
       const result = await tx.expense.update({ where: { id }, data });
 
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('UPDATE', 'Expense', id, user.sub, {
-          oldValues: expense as unknown as Record<string, unknown>,
-          newValues: result as unknown as Record<string, unknown>,
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'Expense',
+        entityId: id,
+        userId: user.sub,
+        oldValues: expense,
+        newValues: result,
       });
 
       return result;
@@ -209,11 +212,12 @@ export class ExpensesService {
     await this.prisma.client.$transaction(async (tx: Prisma.TransactionClient) => {
       await tx.expense.update({ where: { id }, data: { deletedAt: new Date() } });
 
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('DELETE', 'Expense', id, user.sub, {
-          oldValues: expense as unknown as Record<string, unknown>,
-          newValues: null,
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'DELETE',
+        entity: 'Expense',
+        entityId: id,
+        userId: user.sub,
+        oldValues: expense,
       });
     });
 

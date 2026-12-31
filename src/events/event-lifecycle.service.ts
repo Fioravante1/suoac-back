@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { Prisma } from '../generated/prisma/client';
 import { EventStatus } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
@@ -37,7 +37,7 @@ export class EventLifecycleService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   @Cron(CronExpression.EVERY_HOUR, { name: 'event-lifecycle' })
@@ -106,7 +106,8 @@ export class EventLifecycleService {
   /**
    * Atualiza o status dos eventos e grava o audit log correspondente na mesma
    * transacao. O `expectedStatus` no `where` evita sobrescrever um evento que
-   * mudou de status entre a leitura e a escrita (ex: cancelado nesse intervalo).
+   * mudou de status entre a leitura e a escrita (ex: cancelado nesse intervalo);
+   * esse evento tambem nao entra no audit log.
    *
    * Uma escrita por evento, porque o que acompanha o status pode depender do
    * proprio evento (`extraData`), como o prazo que vira o encerramento.
@@ -123,35 +124,43 @@ export class EventLifecycleService {
     }
 
     const status = Array.isArray(expectedStatus) ? { in: expectedStatus } : expectedStatus;
-    const updates = events.map((event) =>
-      this.prisma.client.event.updateMany({
-        where: { id: event.id, status },
-        data: { status: nextStatus, ...extraData(event) },
-      }),
-    );
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      const changed: TEvent[] = [];
 
-    const results = await this.prisma.client.$transaction([
-      ...updates,
-      this.prisma.client.auditLog.createMany({
-        data: events.map((event) =>
-          this.auditLogService.buildCreateData('UPDATE', 'Event', event.id, null, {
-            oldValues: { status: event.status },
-            newValues: { status: nextStatus },
-            actor: { type: 'SYSTEM', job: 'event-lifecycle', reason },
-          }),
-        ),
-      }),
-    ]);
+      for (const event of events) {
+        const { count } = await tx.event.updateMany({
+          where: { id: event.id, status },
+          data: { status: nextStatus, ...extraData(event) },
+        });
 
-    const updated = results.slice(0, updates.length).reduce((total, result) => total + result.count, 0);
+        if (count === 1) {
+          changed.push(event);
+        }
+      }
 
-    for (const event of events) {
+      await this.auditRecorder.recordMany(
+        tx,
+        changed.map((event) => ({
+          action: 'UPDATE',
+          entity: 'Event',
+          entityId: event.id,
+          userId: null,
+          oldValues: { status: event.status },
+          newValues: { status: nextStatus },
+          actor: { type: 'SYSTEM', job: 'event-lifecycle', reason },
+        })),
+      );
+
+      return changed;
+    });
+
+    for (const event of updated) {
       this.logger.log(
         `Status do evento alterado automaticamente — id=${event.id}, ${event.status} -> ${nextStatus}, ` +
           `motivo=${reason}, circuitId=${event.circuitId}`,
       );
     }
 
-    return updated;
+    return updated.length;
   }
 }

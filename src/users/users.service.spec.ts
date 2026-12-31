@@ -8,7 +8,7 @@ import {
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { HashingService } from '../common/hashing/hashing.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import type { UserRole } from '../generated/prisma/enums';
@@ -151,7 +151,7 @@ describe('UsersService', () => {
   let service: UsersService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
   let hashingMock: jest.Mocked<HashingService>;
-  let auditLogMock: { log: jest.Mock };
+  let auditMock: { record: jest.Mock };
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
@@ -161,14 +161,14 @@ describe('UsersService', () => {
       verify: jest.fn().mockResolvedValue(true),
       needsRehash: jest.fn().mockReturnValue(false),
     } as unknown as jest.Mocked<HashingService>;
-    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
+    auditMock = { record: jest.fn().mockResolvedValue(undefined) };
 
     const module = await Test.createTestingModule({
       providers: [
         UsersService,
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: HashingService, useValue: hashingMock },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
       ],
     }).compile();
 
@@ -854,9 +854,13 @@ describe('UsersService', () => {
         where: { id: USER_ID },
         data: { name: 'Marcos A. Oliveira' },
       });
-      expect(auditLogMock.log).toHaveBeenCalledWith('UPDATE', 'User', USER_ID, USER_ID, {
-        oldValues: { name: 'Marcos Oliveira' },
-        newValues: { name: 'Marcos A. Oliveira' },
+      expect(auditMock.record).toHaveBeenCalledWith(prismaMock, {
+        action: 'UPDATE',
+        entity: 'User',
+        entityId: USER_ID,
+        userId: USER_ID,
+        oldValues: expect.objectContaining({ name: 'Marcos Oliveira' }),
+        newValues: expect.objectContaining({ name: 'Marcos A. Oliveira' }),
       });
     });
 
@@ -872,9 +876,13 @@ describe('UsersService', () => {
         where: { id: USER_ID },
         data: { name: 'Marcos Silva', phone: null },
       });
-      expect(auditLogMock.log).toHaveBeenCalledWith('UPDATE', 'User', USER_ID, USER_ID, {
-        oldValues: { name: 'Marcos Oliveira', phone: '11911112222' },
-        newValues: { name: 'Marcos Silva', phone: null },
+      expect(auditMock.record).toHaveBeenCalledWith(prismaMock, {
+        action: 'UPDATE',
+        entity: 'User',
+        entityId: USER_ID,
+        userId: USER_ID,
+        oldValues: expect.objectContaining({ name: 'Marcos Oliveira', phone: '11911112222' }),
+        newValues: expect.objectContaining({ name: 'Marcos Silva', phone: null }),
       });
     });
 
@@ -915,16 +923,20 @@ describe('UsersService', () => {
 
       await service.updateMe({ name: 'Marcos Oliveira', phone: '11911112222' }, buildCaller({ sub: USER_ID }));
       expect(prismaMock.user.update).not.toHaveBeenCalled();
-      expect(auditLogMock.log).not.toHaveBeenCalled();
+      expect(auditMock.record).not.toHaveBeenCalled();
 
       await service.updateMe({ name: 'Marcos Oliveira', phone: '19998887766' }, buildCaller({ sub: USER_ID }));
       expect(prismaMock.user.update).toHaveBeenCalledWith({
         where: { id: USER_ID },
         data: { phone: '19998887766' },
       });
-      expect(auditLogMock.log).toHaveBeenCalledWith('UPDATE', 'User', USER_ID, USER_ID, {
-        oldValues: { phone: '11911112222' },
-        newValues: { phone: '19998887766' },
+      expect(auditMock.record).toHaveBeenCalledWith(prismaMock, {
+        action: 'UPDATE',
+        entity: 'User',
+        entityId: USER_ID,
+        userId: USER_ID,
+        oldValues: expect.objectContaining({ phone: '11911112222' }),
+        newValues: expect.objectContaining({ phone: '19998887766' }),
       });
     });
 

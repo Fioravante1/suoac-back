@@ -2,7 +2,7 @@ import { ConflictException, ForbiddenException, NotFoundException, Unprocessable
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { Prisma, type PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EventDaysService } from './event-days.service';
@@ -93,17 +93,18 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
 describe('EventDaysService', () => {
   let service: EventDaysService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
-  let auditLogMock: { log: jest.Mock };
+  let auditMock: { record: jest.Mock };
 
   beforeEach(async () => {
-    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
+    auditMock = { record: jest.fn().mockResolvedValue(undefined) };
     prismaMock = mockDeep<PrismaClientType>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
     const module = await Test.createTestingModule({
       providers: [
         EventDaysService,
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
       ],
     }).compile();
 
@@ -308,7 +309,11 @@ describe('EventDaysService', () => {
 
       await service.cancel(dayId, buildUser());
 
-      expect(auditLogMock.log).toHaveBeenCalledWith('UPDATE', 'Event', eventId, buildUser().sub, {
+      expect(auditMock.record).toHaveBeenCalledWith(prismaMock, {
+        action: 'UPDATE',
+        entity: 'Event',
+        entityId: eventId,
+        userId: buildUser().sub,
         oldValues: { status: 'OPEN' },
         newValues: { status: 'CANCELLED' },
       });
@@ -321,12 +326,9 @@ describe('EventDaysService', () => {
 
       await service.cancel(dayId, buildUser());
 
-      expect(auditLogMock.log).not.toHaveBeenCalledWith(
-        'UPDATE',
-        'Event',
-        expect.anything(),
-        expect.anything(),
-        expect.anything(),
+      expect(auditMock.record).not.toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({ action: 'UPDATE', entity: 'Event' }),
       );
     });
 
@@ -525,7 +527,11 @@ describe('EventDaysService', () => {
 
       await service.remove(dayId, buildUser());
 
-      expect(auditLogMock.log).toHaveBeenCalledWith('DELETE', 'EventDay', dayId, buildUser().sub, {
+      expect(auditMock.record).toHaveBeenCalledWith(prismaMock, {
+        action: 'DELETE',
+        entity: 'EventDay',
+        entityId: dayId,
+        userId: buildUser().sub,
         oldValues: expect.objectContaining({ id: dayId, buses: [bus] }),
         newValues: { renumberedDays: [] },
       });

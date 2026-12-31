@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import type { PrismaClient } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -53,7 +53,7 @@ describe('BusesService', () => {
     const module = await Test.createTestingModule({
       providers: [
         BusesService,
-        AuditLogService,
+        AuditRecorder,
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: SeatAllocationService, useValue: seatAllocationMock },
       ],

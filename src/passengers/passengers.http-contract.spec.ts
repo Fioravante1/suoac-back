@@ -4,7 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { mockDeep, mockReset } from 'jest-mock-extended';
 import request from 'supertest';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { EncryptionService } from '../common/encryption/encryption.service';
@@ -58,7 +58,7 @@ describe('Passageiros por congregação — contrato HTTP', () => {
       controllers: [PassengersController],
       providers: [
         PassengersService,
-        AuditLogService,
+        AuditRecorder,
         { provide: EncryptionService, useValue: { encrypt: () => 'cifrado', decrypt: () => RG, hash: () => 'hash' } },
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: JwtService, useValue: jwtService },
@@ -76,8 +76,8 @@ describe('Passageiros por congregação — contrato HTTP', () => {
 
   beforeEach(() => {
     mockReset(prismaMock);
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClient) => Promise<unknown>) => fn(prismaMock));
     prismaMock.user.findUnique.mockResolvedValue({ isActive: true, sessionVersion: 0 } as never);
-    prismaMock.auditLog.create.mockResolvedValue({} as never);
   });
 
   function mockPassengerOf(congregationId: string): void {
