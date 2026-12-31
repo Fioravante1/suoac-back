@@ -58,8 +58,9 @@ async update(...) { return this.circuitsService.update(id, dto, user); }
   `/auth/change-password`, que exige a atual.
 - **Consultar conta de outra pessoa também é do circuito:** nome e e-mail são dados pessoais. A lista e a
   consulta por id têm a mesma restrição; cada um vê a própria conta em `/users/me`.
-- **Leia o papel do alvo e grave na mesma transação, com a conta travada** (`lockUser`). Fora dela, o
-  papel pode mudar entre a conferência e a escrita.
+- **Leia o papel do alvo e grave na mesma transação, com a conta travada** (`lockUser`; se o
+  e-mail muda, antes dele `lockUsersInOrder` com o alvo e quem age). Fora dela, o papel pode mudar entre a
+  conferência e a escrita.
 - **Mudar `users.role` muda `user_congregations.role`** de todos os vínculos da conta, na mesma
   transação: a equipe da congregação também é lida pelo vínculo.
 

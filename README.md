@@ -371,6 +371,19 @@ Há um segundo job, diário às 4h (`password-reset-purge`, em `src/auth/passwor
 
 Há ainda um terceiro job, diário às 3h no fuso `America/Sao_Paulo` (`event-retention-purge`, em `src/events/event-retention.service.ts`, SUC-78): remove fisicamente eventos `FINISHED` cujo último dia passou há mais de 2 anos e eventos `CANCELLED` cancelados há mais de 2 anos (`cancelledAt`, ou `updatedAt` nos legados sem `cancelledAt`). A remoção dispara `onDelete: Cascade` para dias, ônibus, inscrições, pagamentos, despesas e status de lista, mantendo intactos os cadastros de passageiros (`passengers`) e usuários (`users`), conforme a política de privacidade (SUC-45). Cada remoção gera um registro `DELETE` de sistema (`job: "event-retention-purge"`) sem dados pessoais em `audit_logs`.
 
+O quarto job, diário às 3h30 no mesmo fuso (`audit-log-purge`, em `src/audit-log/audit-retention.service.ts`, SUC-184), apaga em lotes de 1000 os registros de `audit_logs` com mais de 2 anos e loga só a quantidade.
+
+### Valores pessoais nos registros antigos de auditoria
+
+Até o SUC-184, `audit_logs` guardava também nome, celular, e-mail e observações. O script abaixo troca esses valores por `[REDACTED]` e mantém quem fez, o que fez, quando e os nomes dos campos. Ele nunca roda sozinho, e a remoção não tem volta.
+
+```bash
+npx ts-node scripts/remove-audit-personal-data.ts                                  # só conta
+npx ts-node scripts/remove-audit-personal-data.ts --apply --confirm=development    # grava, em lotes
+```
+
+O ambiente vem do `NODE_ENV`, e `--confirm` precisa repeti-lo. Pode ser executado de novo: registro já limpo não é tocado.
+
 ## 📦 Estrutura do Projeto e Padrões Adotados
 
 ### Prisma 7 (Mudanças de Arquitetura)
