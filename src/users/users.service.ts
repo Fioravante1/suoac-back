@@ -19,7 +19,7 @@ import type { CreateUserDto } from './dto/create-user.dto';
 import type { UpdateMyProfileDto } from './dto/update-my-profile.dto';
 import type { UpdateUserDto } from './dto/update-user.dto';
 import type { UserResponse } from './interfaces/user-response.interface';
-import { lockUser } from './user-lock.util';
+import { lockUser, lockUsersInOrder } from './user-lock.util';
 
 @Injectable()
 export class UsersService {
@@ -207,6 +207,10 @@ export class UsersService {
     const isPasswordReset = passwordHash !== undefined;
 
     const { existing, updated } = await this.prisma.client.$transaction(async (tx) => {
+      if (email !== undefined) {
+        await lockUsersInOrder(tx, [id, caller.sub]);
+      }
+
       const current = await this.lockManageableUser(tx, id, caller);
       this.ensureRoleChangeAllowed(current, dto, caller);
 
