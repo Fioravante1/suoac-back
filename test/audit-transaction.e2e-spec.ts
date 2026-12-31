@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { EncryptionService } from '../src/common/encryption/encryption.service';
 import type { UserRole } from '../src/generated/prisma/enums';
+import { InvitationsService } from '../src/invitations/invitations.service';
 import { databaseFingerprint, dropSnapshot, restoreSnapshot, takeSnapshot } from './access-matrix/database-snapshot';
 import { EVERY_ROLE, ROUTE_CASES, type RouteCase } from './access-matrix/routes';
 import { accountEmail, OWN, seedScenario } from './access-matrix/scenario';
@@ -165,6 +166,30 @@ describe('Auditoria na mesma transação da escrita (e2e)', () => {
     return body ? pending.send(body) : pending;
   }
 
+  /** Convites que o circuito faz: sem rota por enquanto, então a chamada é direta no service. */
+  async function expectAtomicServiceCall(userId: string, action: string, call: () => Promise<unknown>): Promise<void> {
+    const before = await databaseFingerprint(ctx.prisma);
+    const sent = ctx.emails.messages.length;
+
+    await failAudit();
+    await expect(call()).rejects.toThrow();
+    await removeFailures();
+    await failWritesOnCommit();
+    await expect(call()).rejects.toThrow();
+    await removeFailures();
+    expect(await databaseFingerprint(ctx.prisma)).toBe(before);
+    expect(ctx.emails.messages).toHaveLength(sent);
+
+    await call();
+    const logs = await ctx.prisma.auditLog.findMany({
+      where: { entity: 'Invitation' },
+      orderBy: { createdAt: 'desc' },
+    });
+    const invitations = await ctx.prisma.invitation.findMany({ select: { tokenHash: true } });
+    expect(logs[0]).toMatchObject({ action, userId });
+    expectNoneIn(logs, [...PERSONAL_VALUES, ...invitations.map(({ tokenHash }) => tokenHash)]);
+  }
+
   function expectNoneIn(logs: unknown, values: string[]): void {
     const content = JSON.stringify(logs);
     values.forEach((value) => expect(content).not.toContain(value));
@@ -292,6 +317,46 @@ describe('Auditoria na mesma transação da escrita (e2e)', () => {
       params: { token: emailedToken() },
       body: { name: 'Fulano Assistente', phone: PERSONAL_PHONE, password: PASSWORD },
     });
+  });
+
+  it('convite de coordenador: criar, reenviar, recusar e revogar são atômicos com a auditoria', async () => {
+    const invitations = ctx.app.get(InvitationsService);
+    const email = accountEmail('CIRCUIT_COORDINATOR');
+    const { id: sub } = await ctx.prisma.user.findUniqueOrThrow({ where: { email } });
+    const user = {
+      sub,
+      email,
+      role: 'CIRCUIT_COORDINATOR' as const,
+      circuitId: OWN.circuit,
+      congregationId: null,
+    };
+    const input = {
+      name: 'Fulano Convidado',
+      email: 'fulano.convidado@suoac.test',
+      phone: PERSONAL_PHONE,
+      role: 'CONGREGATION_COORDINATOR' as const,
+      congregationId: OWN.ownCongregation,
+    };
+    await expectAtomicServiceCall(sub, 'CREATE', () => invitations.create(input, user));
+    const { id } = await ctx.prisma.invitation.findFirstOrThrow({ where: { email: input.email } });
+    await ctx.emails.waitForCount(1);
+    await expectAtomicServiceCall(sub, 'UPDATE', () => invitations.resend(id, user));
+    await ctx.emails.waitForCount(2);
+
+    await expectAtomicAudit({
+      route: 'POST /invitations/:token/declines',
+      params: { token: emailedToken() },
+      body: { reason: 'NOT_THE_PERSON' },
+    });
+    const declines = await ctx.prisma.auditLog.findMany({ where: { entity: 'Invitation', userId: null } });
+    expect(declines).toHaveLength(1);
+    expect(declines[0]).toMatchObject({ entityId: id, details: { actor: { type: 'INVITEE' } } });
+    expectNoneIn(declines, ['NOT_THE_PERSON']);
+    await ctx.emails.waitForCount(3);
+
+    await invitations.resend(id, user);
+    await ctx.emails.waitForCount(4);
+    await expectAtomicServiceCall(sub, 'UPDATE', () => invitations.revoke(id, user));
   });
 
   it('redefinição de senha: a troca é atômica com a auditoria', async () => {

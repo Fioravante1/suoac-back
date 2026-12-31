@@ -176,7 +176,7 @@ export class CongregationTeamService {
       }
 
       // Revoga eventuais convites expirados anteriores para não ficarem órfãos.
-      await tx.invitation.updateMany({
+      const expired = await tx.invitation.updateManyAndReturn({
         where: {
           congregationId: congregation.id,
           role: UserRole.CONGREGATION_ASSISTANT,
@@ -186,7 +186,20 @@ export class CongregationTeamService {
           expiresAt: { lte: now },
         },
         data: { revokedAt: now },
+        select: { id: true },
       });
+
+      await this.auditRecorder.recordMany(
+        tx,
+        expired.map(({ id }) => ({
+          action: 'UPDATE',
+          entity: 'Invitation',
+          entityId: id,
+          userId: user.sub,
+          oldValues: { revokedAt: null },
+          newValues: { revokedAt: now, action: 'REPLACE_EXPIRED' },
+        })),
+      );
 
       const invitation = await tx.invitation.create({
         data: {

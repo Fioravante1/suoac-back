@@ -557,6 +557,29 @@ describe('InvitationsService', () => {
       });
     });
 
+    it('deve registrar a recusa na mesma transação, com o convidado como autor e sem o motivo', async () => {
+      await service.decline(TOKEN, dto);
+
+      expect(auditMock.record).toHaveBeenCalledWith(prismaMock, {
+        action: 'UPDATE',
+        entity: 'Invitation',
+        entityId: INVITATION_ID,
+        userId: null,
+        oldValues: { declinedAt: null },
+        newValues: { declinedAt: expect.any(Date) },
+        actor: { type: 'INVITEE' },
+      });
+    });
+
+    it('não deve avisar ninguém quando o registro da recusa falha', async () => {
+      auditMock.record.mockRejectedValue(new Error('auditoria indisponível'));
+
+      await expect(service.decline(TOKEN, dto)).rejects.toThrow('auditoria indisponível');
+      await flushPendingWork();
+
+      expect(emailSenderMock.send).not.toHaveBeenCalled();
+    });
+
     it('deve avisar por e-mail quem enviou o convite, com o motivo', async () => {
       await service.decline(TOKEN, { reason: 'RECEIVED_BY_MISTAKE' });
       await flushPendingWork();
@@ -634,6 +657,7 @@ describe('InvitationsService', () => {
       await captureError(service.decline(TOKEN, dto));
       await flushPendingWork();
 
+      expect(auditMock.record).not.toHaveBeenCalled();
       expect(emailSenderMock.send).not.toHaveBeenCalled();
     });
 
@@ -871,6 +895,29 @@ describe('InvitationsService', () => {
       );
     });
 
+    it('deve registrar o convite criado na mesma transação', async () => {
+      await service.create(input, buildActor());
+
+      expect(auditMock.record).toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({
+          action: 'CREATE',
+          entity: 'Invitation',
+          entityId: INVITATION_ID,
+          userId: INVITER_ID,
+        }),
+      );
+    });
+
+    it('não deve enviar o convite quando o registro falha', async () => {
+      auditMock.record.mockRejectedValue(new Error('auditoria indisponível'));
+
+      await expect(service.create(input, buildActor())).rejects.toThrow('auditoria indisponível');
+      await flushPendingWork();
+
+      expect(emailSenderMock.send).not.toHaveBeenCalled();
+    });
+
     it('deve gravar o celular só com dígitos, sem a máscara', async () => {
       await service.create({ ...input, phone: '(11) 98765-4321' }, buildActor());
 
@@ -1030,6 +1077,19 @@ describe('InvitationsService', () => {
       expect(result.link).toContain('token=');
     });
 
+    it('deve registrar o reenvio com quem reenviou e o prazo novo', async () => {
+      await service.resend(INVITATION_ID, buildActor({ sub: 'outro-coordenador' }));
+
+      expect(auditMock.record).toHaveBeenCalledWith(prismaMock, {
+        action: 'UPDATE',
+        entity: 'Invitation',
+        entityId: INVITATION_ID,
+        userId: 'outro-coordenador',
+        oldValues: { expiresAt: expect.any(Date), declinedAt: null },
+        newValues: { expiresAt: expect.any(Date), declinedAt: null, action: 'RESEND' },
+      });
+    });
+
     it('deve reabrir o convite recusado com token novo', async () => {
       prismaMock.invitation.findUnique.mockResolvedValue(buildInvitation({ declinedAt: new Date() }) as never);
 
@@ -1134,6 +1194,14 @@ describe('InvitationsService', () => {
       const result = await service.revoke(INVITATION_ID, buildActor());
 
       expect(result.state).toBe('REVOKED');
+      expect(auditMock.record).toHaveBeenCalledWith(prismaMock, {
+        action: 'UPDATE',
+        entity: 'Invitation',
+        entityId: INVITATION_ID,
+        userId: INVITER_ID,
+        oldValues: { revokedAt: null },
+        newValues: { revokedAt: expect.any(Date) },
+      });
     });
 
     it('deve lançar 409 quando o convite já foi utilizado', async () => {
@@ -1181,6 +1249,7 @@ describe('InvitationsService', () => {
       await service.revoke(INVITATION_ID, buildActor());
 
       expect(prismaMock.invitation.update).not.toHaveBeenCalled();
+      expect(auditMock.record).not.toHaveBeenCalled();
     });
 
     it('deve lançar 403 quando o convite é de outro circuito', async () => {
