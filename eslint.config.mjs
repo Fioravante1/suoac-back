@@ -111,4 +111,24 @@ export default tseslint.config(
       '@typescript-eslint/no-unsafe-assignment': 'off',
     },
   },
+  // A auditoria só entra em `audit_logs` pelo AuditRecorder, que exige a transação da escrita e filtra
+  // valor pessoal. `no-floating-promises` aceita `void`, e registro sem espera sai da transação.
+  {
+    files: ['src/**/*.ts', 'prisma/**/*.ts'],
+    ignores: ['src/audit-log/**', '**/*.spec.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "MemberExpression[property.name='auditLog'], MemberExpression[property.value='auditLog'], ObjectPattern > Property[key.name='auditLog']",
+          message: 'Registre pela transação da escrita com AuditRecorder.record; não acesse auditLog direto.',
+        },
+        {
+          selector: "UnaryExpression[operator='void'] CallExpression[callee.object.property.name='auditRecorder']",
+          message: 'Espere o registro de auditoria com await, dentro da transação da escrita.',
+        },
+      ],
+    },
+  },
 );
