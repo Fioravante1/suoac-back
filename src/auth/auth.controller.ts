@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
-import { ApiTags, ApiTooManyRequestsResponse, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { ApiTags } from '@nestjs/swagger';
+import { ApiErrors } from '../common/openapi/api-errors.decorator';
 import { AuthService } from './auth.service';
 import { CircuitSignupService } from './circuit-signup.service';
 import { AllowWhilePasswordChange } from './decorators/allow-while-password-change.decorator';
@@ -14,7 +15,7 @@ import { PasswordResetVerificationDto } from './dto/password-reset-verification.
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { RequestPasswordResetDto } from './dto/request-password-reset.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
-import type {
+import {
   AuthResponse,
   ChangePasswordResponse,
   PasswordChangeContextResponse,
@@ -33,9 +34,9 @@ export class AuthController {
   @Public()
   @Post('login')
   @HttpCode(HttpStatus.OK)
-  @ApiUnauthorizedResponse({ description: 'Credenciais inválidas; mesma resposta exista ou não a conta.' })
-  @ApiTooManyRequestsResponse({
-    description:
+  @ApiErrors({
+    401: 'Credenciais inválidas; mesma resposta exista ou não a conta.',
+    429:
       'Erros seguidos para o e-mail: `code` LOGIN_THROTTLED, com `retryAfterSeconds` e o cabeçalho `Retry-After`. ' +
       'Igual para e-mail com e sem conta. O limite por IP também responde 429, sem `code`.',
   })
@@ -46,6 +47,9 @@ export class AuthController {
   @Public()
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
+  @ApiErrors({
+    401: 'Token de renovação inválido, vencido ou já usado.',
+  })
   async refresh(@Body() dto: RefreshTokenDto): Promise<AuthResponse> {
     return this.authService.refreshTokens(dto);
   }
@@ -62,6 +66,11 @@ export class AuthController {
   @Post('change-password')
   @AnyRole()
   @HttpCode(HttpStatus.OK)
+  @ApiErrors({
+    401: 'Senha atual incorreta: `code` INVALID_CURRENT_PASSWORD, com `remainingAttempts`.',
+    422: 'A nova senha é igual à atual.',
+    429: 'Erros demais de senha atual: `code` PASSWORD_CHANGE_LOCKED, com `lockedUntil` e `retryAfterSeconds`.',
+  })
   async changePassword(
     @CurrentUser('sub') userId: string,
     @Body() dto: ChangePasswordDto,
@@ -91,6 +100,9 @@ export class AuthController {
   @Public()
   @Post('password-reset-requests')
   @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiErrors({
+    429: 'Pedidos demais para o e-mail.',
+  })
   async requestPasswordReset(@Body() dto: RequestPasswordResetDto): Promise<void> {
     return this.passwordResetService.requestReset(dto);
   }
@@ -99,6 +111,11 @@ export class AuthController {
   @Public()
   @Post('password-reset-verifications')
   @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiErrors({
+    400: 'Token de recuperação inválido.',
+    409: 'Token já usado.',
+    410: 'Token expirado.',
+  })
   async verifyPasswordResetToken(@Body() dto: PasswordResetVerificationDto): Promise<void> {
     return this.passwordResetService.verifyToken(dto);
   }
@@ -106,6 +123,11 @@ export class AuthController {
   @Public()
   @Post('password-resets')
   @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiErrors({
+    400: 'Token de recuperação inválido. Ou senha fora da regra, com `fields`.',
+    409: 'Token já usado.',
+    410: 'Token expirado.',
+  })
   async resetPassword(@Body() dto: ResetPasswordDto): Promise<void> {
     return this.passwordResetService.resetPassword(dto);
   }
@@ -120,6 +142,11 @@ export class AuthController {
   @Public()
   @Post('circuit-signups')
   @HttpCode(HttpStatus.ACCEPTED)
+  @ApiErrors({
+    409: 'Dados já cadastrados: `fields` traz todos os campos em conflito.',
+    422: 'Código de congregação repetido na lista, com `field`.',
+    429: 'Pedidos demais para o e-mail.',
+  })
   async requestCircuitSignup(@Body() dto: CreateCircuitSignupDto): Promise<void> {
     return this.circuitSignupService.requestSignup(dto);
   }
@@ -128,6 +155,11 @@ export class AuthController {
   @Public()
   @Post('circuit-signups/confirmations')
   @HttpCode(HttpStatus.CREATED)
+  @ApiErrors({
+    400: 'Código de confirmação inválido.',
+    409: 'Cadastro já confirmado, ou dados cadastrados nesse meio-tempo, com `field`.',
+    410: 'Código expirado ou com tentativas esgotadas.',
+  })
   async confirmCircuitSignup(@Body() dto: ConfirmCircuitSignupDto): Promise<AuthResponse> {
     return this.circuitSignupService.confirmSignup(dto);
   }

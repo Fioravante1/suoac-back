@@ -37,7 +37,7 @@ automaticamente, **abra e leia** os arquivos aplicáveis antes de escrever códi
 | `arquitetura.md` | `src/**` |
 | `prisma-e-banco.md` | `prisma/**`, `src/prisma/**`, `prisma.config.ts`, `scripts/**`, `Dockerfile`, `src/generated/**` |
 | `api-rest.md` | controllers, DTOs, interfaces de resposta |
-| `swagger.md` | controllers e DTOs |
+| `swagger.md` | controllers, DTOs e interfaces de resposta — inclui o contrato `docs/openapi.json` |
 | `logging.md` | services, `src/common/logger/**`, `src/main.ts` |
 | `hashing-de-senhas.md` | `src/common/hashing/**`, `src/auth/**`, `src/users/**` |
 | `autenticacao-jwt.md` | `src/auth/**` — guards e decorators moram lá — e qualquer `*.guard.ts` |

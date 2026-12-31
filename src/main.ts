@@ -1,11 +1,12 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { SwaggerModule } from '@nestjs/swagger';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
+import { buildOpenApiDocument } from './common/openapi/openapi-document';
 import { buildRateLimitKeyGenerator } from './common/rate-limit/rate-limit-key.util';
 import { validationExceptionFactory } from './common/validation/validation-exception.factory';
 
@@ -91,14 +92,7 @@ async function bootstrap(): Promise<void> {
   );
 
   if (!isProduction) {
-    const config = new DocumentBuilder()
-      .setTitle('SUOAC API')
-      .setDescription('API do Sistema Unificado de Ônibus para Assembleias de Circuito')
-      .setVersion('0.1')
-      .addBearerAuth()
-      .build();
-    const document = SwaggerModule.createDocument(app, config);
-    SwaggerModule.setup('api/docs', app, document);
+    SwaggerModule.setup('api/docs', app, buildOpenApiDocument(app));
   }
 
   await app.listen(process.env.PORT ?? 8080, '0.0.0.0');

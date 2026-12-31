@@ -35,11 +35,11 @@ O projeto deve seguir princípios **SOLID** e **Clean Architecture**, organizado
 - **Services/UseCases são o coração:** Toda a lógica de negócio deve residir aqui, totalmente agnóstica ao protocolo HTTP (sem acessar `req`, `res`, ou headers diretamente).
 
 ### Interfaces de Resposta (DRY)
-- **Nunca repita tipos de retorno inline.** Quando o mesmo tipo de retorno aparece em mais de um lugar (controller, service, testes), ele **DEVE** ser extraído para uma interface na pasta `interfaces/` do módulo.
+- **Nunca repita tipos de retorno inline.** Quando o mesmo tipo de retorno aparece em mais de um lugar (controller, service, testes), ele **DEVE** ser extraído para a pasta `interfaces/` do módulo, como `class`, para chegar ao Swagger (ver `swagger.md`).
   ```text
   src/circuits/
     ├── interfaces/
-    │   └── circuit-response.interface.ts   ← Interface centralizada
+    │   └── circuit-response.interface.ts   ← Tipo centralizado
     ├── circuits.controller.ts              ← usa Promise<CircuitResponse>
     └── circuits.service.ts                 ← usa Promise<CircuitResponse>
   ```

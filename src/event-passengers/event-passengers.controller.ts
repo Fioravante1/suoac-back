@@ -12,25 +12,23 @@ import {
   Query,
   Res,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
 import { AnyRole } from '../auth/decorators/any-role.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Roles } from '../auth/decorators/roles.decorator';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { MoveSeatDto } from '../buses/dto/move-seat.dto';
-import type { MoveSeatResponse } from '../buses/interfaces/move-seat-response.interface';
+import { MoveSeatResponse } from '../buses/interfaces/move-seat-response.interface';
 import { SeatReassignmentService } from '../buses/seat-reassignment.service';
 import { XLSX_CONTENT_TYPE } from '../common/export/export.constants';
+import { ApiErrors } from '../common/openapi/api-errors.decorator';
 import { CreateEventPassengerDto } from './dto/create-event-passenger.dto';
 import { EventPassengerQueryDto } from './dto/event-passenger-query.dto';
 import { ExportPassengersQueryDto } from './dto/export-passengers-query.dto';
 import { UpdateEventPassengerDaysDto } from './dto/update-event-passenger-days.dto';
 import { EventPassengersService } from './event-passengers.service';
-import type {
-  EventPassengerResponse,
-  PaginatedPassengerResponse,
-} from './interfaces/event-passenger-response.interface';
+import { EventPassengerResponse, PaginatedPassengerResponse } from './interfaces/event-passenger-response.interface';
 
 @ApiTags('EventPassengers')
 @Controller()
@@ -43,6 +41,12 @@ export class EventPassengersController {
   @Post('events/:eventId/passengers')
   @AnyRole()
   @HttpCode(HttpStatus.CREATED)
+  @ApiErrors({
+    403: 'Outro circuito, outra congregação, ou congregação que não participa do evento (`code` CONGREGATION_NOT_PARTICIPATING).',
+    404: 'Evento ou passageiro não encontrado.',
+    409: 'O passageiro, ou outro com o mesmo RG, já está inscrito no evento.',
+    422: 'Evento fora de inscrições abertas, lista da congregação finalizada, prazo encerrado, dias inválidos, pagamento inválido ou dados do passageiro incompletos.',
+  })
   async create(
     @Param('eventId', ParseUUIDPipe) eventId: string,
     @CurrentUser() user: JwtPayload,
@@ -53,6 +57,11 @@ export class EventPassengersController {
 
   @Get('events/:eventId/passengers')
   @AnyRole()
+  @ApiErrors({
+    403: 'Outro circuito, outra congregação, ou congregação que não participa do evento (`code` CONGREGATION_NOT_PARTICIPATING).',
+    404: 'Evento ou congregação não encontrados.',
+    422: 'Dia do filtro não pertence ao evento.',
+  })
   async findByEvent(
     @Param('eventId', ParseUUIDPipe) eventId: string,
     @Query() query: EventPassengerQueryDto,
@@ -63,6 +72,15 @@ export class EventPassengersController {
 
   @Get('circuits/:circuitId/events/:eventId/passengers/export.pdf')
   @AnyRole()
+  @ApiOkResponse({
+    description: 'Lista de passageiros em PDF.',
+    content: { 'application/pdf': { schema: { type: 'string', format: 'binary' } } },
+  })
+  @ApiErrors({
+    403: 'Outro circuito, outra congregação, congregação que não participa, ou lista com RG para papel de congregação.',
+    404: 'Evento ou congregação não encontrados.',
+    422: 'Inscritos demais para um arquivo só: exporte por congregação.',
+  })
   async exportPdf(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -91,6 +109,15 @@ export class EventPassengersController {
 
   @Get('circuits/:circuitId/events/:eventId/passengers/export.xlsx')
   @AnyRole()
+  @ApiOkResponse({
+    description: 'Lista de passageiros em planilha.',
+    content: { [XLSX_CONTENT_TYPE]: { schema: { type: 'string', format: 'binary' } } },
+  })
+  @ApiErrors({
+    403: 'Outro circuito, outra congregação, congregação que não participa, ou lista com RG para papel de congregação.',
+    404: 'Evento ou congregação não encontrados.',
+    422: 'Inscritos demais para um arquivo só: exporte por congregação.',
+  })
   async exportXlsx(
     @Param('circuitId', ParseUUIDPipe) circuitId: string,
     @Param('eventId', ParseUUIDPipe) eventId: string,
@@ -119,6 +146,10 @@ export class EventPassengersController {
 
   @Get('event-passengers/:id')
   @AnyRole()
+  @ApiErrors({
+    403: 'Outro circuito ou outra congregação.',
+    404: 'Inscrição não encontrada.',
+  })
   async findOne(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: JwtPayload,
@@ -128,6 +159,11 @@ export class EventPassengersController {
 
   @Patch('event-passengers/:id/days')
   @AnyRole()
+  @ApiErrors({
+    403: 'Outro circuito, outra congregação, ou congregação que não participa do evento (`code` CONGREGATION_NOT_PARTICIPATING).',
+    404: 'Inscrição não encontrada.',
+    422: 'Evento fora de inscrições abertas, lista da congregação finalizada, prazo encerrado ou dia inválido.',
+  })
   async updateDays(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateEventPassengerDaysDto,
@@ -139,6 +175,12 @@ export class EventPassengersController {
   @Patch('event-passengers/:id/days/:eventDayId/seat')
   @Roles('CIRCUIT_COORDINATOR', 'CIRCUIT_ASSISTANT')
   @ApiOperation({ summary: 'Trocar a poltrona do passageiro por uma livre do mesmo dia' })
+  @ApiErrors({
+    400: 'Ônibus de outro dia ou poltrona acima da capacidade, com `field`.',
+    403: 'Recurso de outro circuito.',
+    404: 'Inscrição, dia ou ônibus não encontrado.',
+    409: 'Poltrona ocupada (`code` SEAT_TAKEN), dia cancelado (EVENT_DAY_CANCELLED) ou status que não aceita troca (EVENT_STATUS_INVALID).',
+  })
   async moveSeat(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('eventDayId', ParseUUIDPipe) eventDayId: string,
@@ -151,6 +193,11 @@ export class EventPassengersController {
   @Delete('event-passengers/:id')
   @AnyRole()
   @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiErrors({
+    403: 'Outro circuito, outra congregação, ou congregação que não participa do evento (`code` CONGREGATION_NOT_PARTICIPATING).',
+    404: 'Inscrição não encontrada.',
+    422: 'Evento fora de inscrições abertas, lista da congregação finalizada ou prazo encerrado.',
+  })
   async remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: JwtPayload): Promise<void> {
     return this.eventPassengersService.remove(id, user);
   }
