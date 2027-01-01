@@ -1,9 +1,10 @@
 import { Global, Module } from '@nestjs/common';
-import { AuditLogService } from './audit-log.service';
+import { AuditRecorder } from './audit-recorder.service';
+import { AuditRetentionService } from './audit-retention.service';
 
 @Global()
 @Module({
-  providers: [AuditLogService],
-  exports: [AuditLogService],
+  providers: [AuditRecorder, AuditRetentionService],
+  exports: [AuditRecorder],
 })
 export class AuditLogModule {}

@@ -83,6 +83,8 @@ como no token vencido.
   `user_congregations`. Modelos: `UsersService.update` e `CongregationTeamService.removeAssistant`.
 - **Comparar com o valor gravado:** repetir no corpo o papel ou a congregação atual não é mudança e não
   derruba ninguém.
+- **Abrir sessão só por `AuthService.issueSession`:** ela trava a conta e confere `isActive` e `sessionVersion`
+  de novo na transação que grava a sessão. Se a conta mudou enquanto a senha era conferida, responde `401`.
 - **Testar que o token emitido antes da mudança recebe `401`**, que o refresh dele é recusado e que a sessão
   de outra conta segue valendo.
 

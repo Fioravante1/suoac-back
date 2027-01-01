@@ -6,7 +6,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import { checkCanManageRole, checkCircuitRole } from '../common/authorization/role-policy.util';
@@ -19,7 +19,7 @@ import type { CreateUserDto } from './dto/create-user.dto';
 import type { UpdateMyProfileDto } from './dto/update-my-profile.dto';
 import type { UpdateUserDto } from './dto/update-user.dto';
 import type { UserResponse } from './interfaces/user-response.interface';
-import { lockUser } from './user-lock.util';
+import { lockUser, lockUsersInOrder } from './user-lock.util';
 
 @Injectable()
 export class UsersService {
@@ -28,7 +28,7 @@ export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly hashing: HashingService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   async create(circuitId: string, dto: CreateUserDto, caller: JwtPayload): Promise<UserResponse> {
@@ -42,38 +42,43 @@ export class UsersService {
 
     const passwordHash = await this.hashing.hash(dto.password);
 
-    const user = await this.prisma.client.user.create({
-      data: {
-        name: dto.name,
-        email,
-        phone: dto.phone ?? null,
-        passwordHash,
-        role: dto.role,
-        circuitId,
-        congregationId: dto.congregationId,
-        ...(dto.congregationId
-          ? {
-              congregations: {
-                create: {
-                  congregationId: dto.congregationId,
-                  role: dto.role,
+    const user = await this.prisma.client.$transaction(async (tx) => {
+      const created = await tx.user.create({
+        data: {
+          name: dto.name,
+          email,
+          phone: dto.phone ?? null,
+          passwordHash,
+          role: dto.role,
+          circuitId,
+          congregationId: dto.congregationId,
+          ...(dto.congregationId
+            ? {
+                congregations: {
+                  create: {
+                    congregationId: dto.congregationId,
+                    role: dto.role,
+                  },
                 },
-              },
-            }
-          : {}),
-        // Senha definida pelo coordenador (não pelo próprio usuário) → troca obrigatória no 1º acesso.
-        mustChangePassword: true,
-      },
+              }
+            : {}),
+          // Senha definida pelo coordenador (não pelo próprio usuário) → troca obrigatória no 1º acesso.
+          mustChangePassword: true,
+        },
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'CREATE',
+        entity: 'User',
+        entityId: created.id,
+        userId: caller.sub,
+        newValues: created,
+      });
+
+      return created;
     });
 
     this.logger.log(`Usuario criado — id=${user.id}, role=${user.role}, circuitId=${circuitId}`);
-
-    void this.auditLogService
-      .log('CREATE', 'User', user.id, caller.sub, {
-        oldValues: null,
-        newValues: user as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: user.id }, 'Falha ao gravar audit log'));
 
     return this.toUserResponse(user, this.canViewPhone(caller, user.id));
   }
@@ -166,25 +171,22 @@ export class UsersService {
       return this.toUserResponse(existing, true);
     }
 
-    const updated = await this.prisma.client.user.update({
-      where: { id: caller.sub },
-      data,
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      const saved = await tx.user.update({ where: { id: caller.sub }, data });
+
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'User',
+        entityId: caller.sub,
+        userId: caller.sub,
+        oldValues: existing,
+        newValues: saved,
+      });
+
+      return saved;
     });
 
-    const oldValues: Record<string, unknown> = {
-      ...(nameChanged && { name: existing.name }),
-      ...(phoneChanged && { phone: existing.phone }),
-    };
-    const newValues: Record<string, unknown> = {
-      ...(nameChanged && { name: updated.name }),
-      ...(phoneChanged && { phone: updated.phone }),
-    };
-
     this.logger.log(`Perfil atualizado pelo proprio usuario — id=${caller.sub}`);
-
-    void this.auditLogService
-      .log('UPDATE', 'User', caller.sub, caller.sub, { oldValues, newValues })
-      .catch((err: unknown) => this.logger.error({ err, entityId: caller.sub }, 'Falha ao gravar audit log'));
 
     return this.toUserResponse(updated, true);
   }
@@ -206,7 +208,11 @@ export class UsersService {
     const passwordHash = dto.password ? await this.hashing.hash(dto.password) : undefined;
     const isPasswordReset = passwordHash !== undefined;
 
-    const { existing, updated } = await this.prisma.client.$transaction(async (tx) => {
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      if (email !== undefined) {
+        await lockUsersInOrder(tx, [id, caller.sub]);
+      }
+
       const current = await this.lockManageableUser(tx, id, caller);
       this.ensureRoleChangeAllowed(current, dto, caller);
 
@@ -248,17 +254,19 @@ export class UsersService {
 
       await this.syncCongregationLinks(tx, current, dto, congregationChanged);
 
-      return { existing: current, updated: saved };
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'User',
+        entityId: id,
+        userId: caller.sub,
+        oldValues: current,
+        newValues: saved,
+      });
+
+      return saved;
     });
 
     this.logger.log(`Usuario atualizado — id=${id}`);
-
-    void this.auditLogService
-      .log('UPDATE', 'User', id, caller.sub, {
-        oldValues: existing as unknown as Record<string, unknown>,
-        newValues: updated as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
 
     return this.toUserResponse(updated, this.canViewPhone(caller, updated.id));
   }
@@ -270,7 +278,7 @@ export class UsersService {
       throw new ForbiddenException('Ninguém pode desativar a própria conta');
     }
 
-    const { existing, updated } = await this.prisma.client.$transaction(async (tx) => {
+    await this.prisma.client.$transaction(async (tx) => {
       const current = await this.lockManageableUser(tx, id, caller);
       const saved = await tx.user.update({
         where: { id },
@@ -278,17 +286,17 @@ export class UsersService {
       });
       await tx.session.deleteMany({ where: { userId: id } });
 
-      return { existing: current, updated: saved };
+      await this.auditRecorder.record(tx, {
+        action: 'DEACTIVATE',
+        entity: 'User',
+        entityId: id,
+        userId: caller.sub,
+        oldValues: current,
+        newValues: saved,
+      });
     });
 
     this.logger.log(`Usuario desativado (soft-delete) — id=${id}`);
-
-    void this.auditLogService
-      .log('DEACTIVATE', 'User', id, caller.sub, {
-        oldValues: existing as unknown as Record<string, unknown>,
-        newValues: updated as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
   }
 
   async findByEmailForAuth(email: string): Promise<{

@@ -1,7 +1,7 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { PdfService } from '../common/pdf/pdf.service';
 import { XlsxService } from '../common/xlsx/xlsx.service';
@@ -169,6 +169,7 @@ describe('DashboardService', () => {
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
     prismaMock.eventDay.findMany.mockResolvedValue([]);
     pdfServiceMock = {
       generateFinancialSummaryPdf: jest.fn().mockResolvedValue(Buffer.from('%PDF-1.7')),
@@ -183,7 +184,7 @@ describe('DashboardService', () => {
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: PdfService, useValue: pdfServiceMock },
         { provide: XlsxService, useValue: xlsxServiceMock },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditRecorder, useValue: { recordExport: jest.fn().mockResolvedValue(undefined) } },
       ],
     }).compile();
 

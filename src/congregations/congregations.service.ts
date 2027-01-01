@@ -1,5 +1,5 @@
 import { ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import {
   checkCircuitOwnership,
@@ -18,7 +18,7 @@ export class CongregationsService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   async create(circuitId: string, dto: CreateCongregationDto, user: JwtPayload): Promise<CongregationResponse> {
@@ -38,24 +38,29 @@ export class CongregationsService {
       throw new ConflictException(`Já existe uma congregação com este ${field}`);
     }
 
-    const congregation = await this.prisma.client.congregation.create({
-      data: {
-        code: dto.code,
-        name: dto.name,
-        email: dto.email,
-        city: dto.city,
-        circuitId,
-      },
+    const congregation = await this.prisma.client.$transaction(async (tx) => {
+      const created = await tx.congregation.create({
+        data: {
+          code: dto.code,
+          name: dto.name,
+          email: dto.email,
+          city: dto.city,
+          circuitId,
+        },
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'CREATE',
+        entity: 'Congregation',
+        entityId: created.id,
+        userId: user.sub,
+        newValues: created,
+      });
+
+      return created;
     });
 
     this.logger.log(`Congregação criada — id=${congregation.id}, code="${congregation.code}", circuitId=${circuitId}`);
-
-    void this.auditLogService
-      .log('CREATE', 'Congregation', congregation.id, user.sub, {
-        oldValues: null,
-        newValues: congregation as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: congregation.id }, 'Falha ao gravar audit log'));
 
     return this.toResponse(congregation);
   }
@@ -144,24 +149,30 @@ export class CongregationsService {
       throw new ConflictException(`Já existe uma congregação com este ${field}`);
     }
 
-    const congregation = await this.prisma.client.congregation.update({
-      where: { id },
-      data: {
-        ...(dto.code !== undefined && { code: dto.code }),
-        ...(dto.name !== undefined && { name: dto.name }),
-        ...(dto.email !== undefined && { email: dto.email }),
-        ...(dto.city !== undefined && { city: dto.city }),
-      },
+    const congregation = await this.prisma.client.$transaction(async (tx) => {
+      const updated = await tx.congregation.update({
+        where: { id },
+        data: {
+          ...(dto.code !== undefined && { code: dto.code }),
+          ...(dto.name !== undefined && { name: dto.name }),
+          ...(dto.email !== undefined && { email: dto.email }),
+          ...(dto.city !== undefined && { city: dto.city }),
+        },
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'Congregation',
+        entityId: id,
+        userId: user.sub,
+        oldValues: current,
+        newValues: updated,
+      });
+
+      return updated;
     });
 
     this.logger.log(`Congregação atualizada — id=${id}`);
-
-    void this.auditLogService
-      .log('UPDATE', 'Congregation', id, user.sub, {
-        oldValues: current as unknown as Record<string, unknown>,
-        newValues: congregation as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
 
     return this.toResponse(congregation);
   }
@@ -170,19 +181,20 @@ export class CongregationsService {
     this.ensureCircuitRole(user);
     const existing = await this.findOne(id, user);
 
-    const updated = await this.prisma.client.congregation.update({
-      where: { id },
-      data: { isActive: false },
+    await this.prisma.client.$transaction(async (tx) => {
+      const updated = await tx.congregation.update({ where: { id }, data: { isActive: false } });
+
+      await this.auditRecorder.record(tx, {
+        action: 'DEACTIVATE',
+        entity: 'Congregation',
+        entityId: id,
+        userId: user.sub,
+        oldValues: { ...existing, isActive: true },
+        newValues: updated,
+      });
     });
 
     this.logger.log(`Congregação desativada (soft-delete) — id=${id}`);
-
-    void this.auditLogService
-      .log('DEACTIVATE', 'Congregation', id, user.sub, {
-        oldValues: { ...existing, isActive: true },
-        newValues: { ...updated, isActive: false } as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
   }
 
   private ensureCircuitRole(user: JwtPayload): void {

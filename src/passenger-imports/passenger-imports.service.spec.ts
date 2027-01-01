@@ -1,7 +1,7 @@
 import { ConflictException, ForbiddenException, Logger, UnprocessableEntityException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, mockReset } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { SeatAllocationService } from '../buses/seat-allocation.service';
 import { EncryptionService } from '../common/encryption/encryption.service';
@@ -59,7 +59,7 @@ describe('PassengerImportsService', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         PassengerImportsService,
-        AuditLogService,
+        AuditRecorder,
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: EncryptionService, useValue: encryption },
         { provide: CongregationEventStatusService, useValue: listStatus },

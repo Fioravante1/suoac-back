@@ -366,4 +366,34 @@ describe('Papéis nas rotas de usuários e de circuitos (e2e)', () => {
       role: UserRole.CIRCUIT_COORDINATOR,
     });
   });
+
+  it.each([
+    ['o nome', (round: number, side: string): object => ({ name: `Conta ${side} ${round}` })],
+    ['o e-mail', (round: number, side: string): object => ({ email: `conta-${side}-${round}@suoac.test` })],
+  ])('atende duas contas do circuito que alteram %s uma da outra ao mesmo tempo', async (_field, buildBody) => {
+    const { userIds } = await seed();
+    const secondEmail = 'segundo-circuito@suoac.test';
+    const { circuitId } = await ctx.prisma.user.findUniqueOrThrow({ where: { id: userIds.CIRCUIT_COORDINATOR } });
+    const second = await createTestUser(ctx.prisma, ctx.hashing, {
+      circuitId,
+      email: secondEmail,
+      password: PASSWORD,
+      role: UserRole.CIRCUIT_COORDINATOR,
+    });
+    const firstToken = await tokenOf(UserRole.CIRCUIT_COORDINATOR);
+    const secondToken = (await loginAs(ctx.app, secondEmail, PASSWORD)).accessToken;
+    const statuses: number[] = [];
+
+    // Um par por vez: a disputa é entre as duas contas, e várias rodadas a tornam certa.
+    for (const round of Array.from({ length: 15 }).keys()) {
+      const pair = await Promise.all([
+        send(firstToken, 'patch', `/users/${second.id}`, buildBody(round, 'b')),
+        send(secondToken, 'patch', `/users/${userIds.CIRCUIT_COORDINATOR}`, buildBody(round, 'a')),
+      ]);
+      statuses.push(...pair.map(({ status }) => status));
+    }
+
+    expect(statuses).toEqual(statuses.map(() => 200));
+    expect(await ctx.prisma.auditLog.count({ where: { entity: 'User', action: 'UPDATE' } })).toBe(statuses.length);
+  });
 });

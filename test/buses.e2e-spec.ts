@@ -1,5 +1,5 @@
 import request from 'supertest';
-import { AuditLogService } from '../src/audit-log/audit-log.service';
+import { AuditRecorder } from '../src/audit-log/audit-recorder.service';
 import type { BusResponse } from '../src/buses/interfaces/bus-response.interface';
 import { EventDayStatus, EventStatus, EventType, UserRole } from '../src/generated/prisma/enums';
 import { createTestUser, loginAs } from './support/auth';
@@ -89,9 +89,7 @@ describe('Ônibus por dia do evento (e2e)', () => {
   });
 
   it('não deve deixar ônibus gravado quando algo falha depois da inserção', async () => {
-    jest.spyOn(ctx.app.get(AuditLogService), 'buildCreateData').mockImplementationOnce(() => {
-      throw new Error('falha simulada');
-    });
+    jest.spyOn(ctx.app.get(AuditRecorder), 'recordMany').mockRejectedValueOnce(new Error('falha simulada'));
 
     await createBuses(dayIds, 2).expect(500);
 
@@ -120,7 +118,6 @@ describe('Ônibus por dia do evento (e2e)', () => {
     const [firstDay = ''] = dayIds;
     await createBuses(dayIds, 1).expect(201);
     await ctx.prisma.event.update({ where: { id: eventId }, data: { status: EventStatus.DRAFT } });
-    const audit = jest.spyOn(ctx.app.get(AuditLogService), 'log');
 
     await request(ctx.app.getHttpServer())
       .delete(`/event-days/${firstDay}`)
@@ -131,9 +128,12 @@ describe('Ônibus por dia do evento (e2e)', () => {
       .set('Authorization', `Bearer ${token}`)
       .expect(204);
 
-    const removedDays = audit.mock.calls.map(([, entity, , , details]) => [
+    const logs = await ctx.prisma.auditLog.findMany({ where: { action: 'DELETE' }, orderBy: { createdAt: 'asc' } });
+    const removedDays = logs.map(({ entity, details }) => [
       entity,
-      (details?.oldValues?.buses as BusResponse[]).map(({ eventDayId }) => eventDayId),
+      (details as { oldValues: { buses: { eventDayId: string }[] } }).oldValues.buses.map(
+        ({ eventDayId }) => eventDayId,
+      ),
     ]);
     expect(removedDays).toEqual([
       ['EventDay', [firstDay]],

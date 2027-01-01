@@ -1,7 +1,7 @@
 import { ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CongregationEventStatusService } from './congregation-event-status.service';
@@ -103,7 +103,7 @@ describe('CongregationEventStatusService', () => {
       providers: [
         CongregationEventStatusService,
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditRecorder, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
       ],
     }).compile();
 

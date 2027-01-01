@@ -1,5 +1,5 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership, isCircuitRole } from '../common/authorization/circuit-ownership.util';
 import { checkCircuitRole } from '../common/authorization/role-policy.util';
@@ -28,7 +28,7 @@ export class CircuitsService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   async findOwn(user: JwtPayload): Promise<OwnCircuitResponse> {
@@ -111,27 +111,32 @@ export class CircuitsService {
     const existing = await this.findOne(id, user);
     const name = dto.name?.trim().toUpperCase();
 
-    const record = await this.prisma.client.circuit.update({
-      where: { id },
-      data: {
-        ...(name !== undefined && { name }),
-        ...(dto.city !== undefined && { city: dto.city }),
-        ...(dto.state !== undefined && { state: dto.state.toUpperCase() }),
-      },
-      select: CIRCUIT_SELECT,
+    const record = await this.prisma.client.$transaction(async (tx) => {
+      const updated = await tx.circuit.update({
+        where: { id },
+        data: {
+          ...(name !== undefined && { name }),
+          ...(dto.city !== undefined && { city: dto.city }),
+          ...(dto.state !== undefined && { state: dto.state.toUpperCase() }),
+        },
+        select: CIRCUIT_SELECT,
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'Circuit',
+        entityId: id,
+        userId: user.sub,
+        oldValues: existing,
+        newValues: updated,
+      });
+
+      return updated;
     });
-    const circuit = this.toResponse(record);
 
     this.logger.log(`Circuito atualizado — id=${id}`);
 
-    void this.auditLogService
-      .log('UPDATE', 'Circuit', id, user.sub, {
-        oldValues: existing as unknown as Record<string, unknown>,
-        newValues: circuit as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
-
-    return circuit;
+    return this.toResponse(record);
   }
 
   private toResponse(circuit: CircuitResponse): CircuitResponse {

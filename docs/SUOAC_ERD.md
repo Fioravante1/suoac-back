@@ -217,4 +217,4 @@ erDiagram
 - **CongregationEventStatus** → se a congregação finalizou sua lista para o evento.
 - **Invitation** → convite de coordenador ou assistente de congregação. Só o SHA-256 do token é guardado; o estado (pendente, usado, revogado, expirado) deriva de `used_at`, `revoked_at` e `expires_at`.
 - **LoginThrottle** → erros seguidos de senha no login, para a espera crescente por conta. Não se relaciona com User de propósito: a chave é o HMAC do e-mail digitado, com ou sem conta. As linhas vencidas são apagadas de hora em hora.
-- **AuditLog** → registro de ações críticas no sistema. `user_id` é nullable com `ON DELETE SET NULL`; quando necessário, dados do ator são denormalizados em `details.actor`.
+- **AuditLog** → registro de ações críticas no sistema. `user_id` é nullable com `ON DELETE SET NULL`; quando quem age é um job ou o convidado que recusa pelo link, `details.actor` diz quem. `details` guarda ids, valores não pessoais e, em `changedFields`, os nomes dos campos alterados: nunca nome de pessoa, celular, RG, e-mail ou texto livre. Os registros são apagados depois de 2 anos.

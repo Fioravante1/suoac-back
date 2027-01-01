@@ -6,7 +6,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
 import { releaseSeats } from '../buses/seat-release.util';
@@ -209,7 +209,7 @@ export class EventsService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   async create(circuitId: string, user: JwtPayload, dto: CreateEventDto): Promise<EventWithDaysResponse> {
@@ -222,41 +222,47 @@ export class EventsService {
       dto.congregationIds,
     );
 
-    const event = await this.prisma.client.event.create({
-      data: {
-        title: dto.title,
-        type: dto.type,
-        ticketPrice: dto.ticketPrice,
-        status: 'DRAFT',
-        allCongregations: participation.allCongregations,
-        registrationDeadline: endOfDayInEventTimezone(dto.registrationDeadline),
-        paymentDeadline: endOfDayInEventTimezone(dto.paymentDeadline),
-        venue: dto.venue,
-        address: dto.address ?? null,
-        city: dto.city ?? null,
-        state: dto.state?.toUpperCase() ?? null,
-        observations: dto.observations ?? null,
-        circuitId,
-        createdById: user.sub,
-        eventDays: {
-          create: days,
-        },
-        ...(participation.congregationIds.length > 0 && {
-          participatingCongregations: {
-            create: participation.congregationIds.map((congregationId) => ({ congregationId })),
+    const event = await this.prisma.client.$transaction(async (tx) => {
+      const created = await tx.event.create({
+        data: {
+          title: dto.title,
+          type: dto.type,
+          ticketPrice: dto.ticketPrice,
+          status: 'DRAFT',
+          allCongregations: participation.allCongregations,
+          registrationDeadline: endOfDayInEventTimezone(dto.registrationDeadline),
+          paymentDeadline: endOfDayInEventTimezone(dto.paymentDeadline),
+          venue: dto.venue,
+          address: dto.address ?? null,
+          city: dto.city ?? null,
+          state: dto.state?.toUpperCase() ?? null,
+          observations: dto.observations ?? null,
+          circuitId,
+          createdById: user.sub,
+          eventDays: {
+            create: days,
           },
-        }),
-      },
-      include: EVENT_DAYS_IN_ORDER,
+          ...(participation.congregationIds.length > 0 && {
+            participatingCongregations: {
+              create: participation.congregationIds.map((congregationId) => ({ congregationId })),
+            },
+          }),
+        },
+        include: EVENT_DAYS_IN_ORDER,
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'CREATE',
+        entity: 'Event',
+        entityId: created.id,
+        userId: user.sub,
+        newValues: created,
+      });
+
+      return created;
     });
 
     this.logger.log(`Evento criado — id=${event.id}, title="${event.title}", circuitId=${circuitId}`);
-    void this.auditLogService
-      .log('CREATE', 'Event', event.id, user.sub, {
-        oldValues: null,
-        newValues: event as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: event.id }, 'Falha ao gravar audit log'));
     return this.toResponseWithDays(event);
   }
 
@@ -291,43 +297,49 @@ export class EventsService {
 
     const duplicatedParticipation = await this.resolveParticipationForDuplicate(source);
 
-    const duplicated = await this.prisma.client.event.create({
-      data: {
-        title: source.title,
-        type: source.type,
-        ticketPrice: source.ticketPrice,
-        status: EventStatus.DRAFT,
-        allCongregations: duplicatedParticipation.allCongregations,
-        registrationDeadline: source.registrationDeadline,
-        paymentDeadline: source.paymentDeadline,
-        venue: source.venue,
-        address: source.address,
-        city: source.city,
-        state: source.state,
-        observations: source.observations,
-        circuitId: source.circuitId,
-        createdById: user.sub,
-        publishedAt: null,
-        registrationClosedAt: null,
-        cancelledAt: null,
-        cancelledById: null,
-        eventDays: { create: duplicatedDays },
-        ...(duplicatedParticipation.congregationIds.length > 0 && {
-          participatingCongregations: {
-            create: duplicatedParticipation.congregationIds.map((congregationId) => ({ congregationId })),
-          },
-        }),
-      },
-      include: EVENT_DAYS_IN_ORDER,
+    const duplicated = await this.prisma.client.$transaction(async (tx) => {
+      const created = await tx.event.create({
+        data: {
+          title: source.title,
+          type: source.type,
+          ticketPrice: source.ticketPrice,
+          status: EventStatus.DRAFT,
+          allCongregations: duplicatedParticipation.allCongregations,
+          registrationDeadline: source.registrationDeadline,
+          paymentDeadline: source.paymentDeadline,
+          venue: source.venue,
+          address: source.address,
+          city: source.city,
+          state: source.state,
+          observations: source.observations,
+          circuitId: source.circuitId,
+          createdById: user.sub,
+          publishedAt: null,
+          registrationClosedAt: null,
+          cancelledAt: null,
+          cancelledById: null,
+          eventDays: { create: duplicatedDays },
+          ...(duplicatedParticipation.congregationIds.length > 0 && {
+            participatingCongregations: {
+              create: duplicatedParticipation.congregationIds.map((congregationId) => ({ congregationId })),
+            },
+          }),
+        },
+        include: EVENT_DAYS_IN_ORDER,
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'CREATE',
+        entity: 'Event',
+        entityId: created.id,
+        userId: user.sub,
+        newValues: { ...created, duplicatedFromEventId: source.id },
+      });
+
+      return created;
     });
 
     this.logger.log(`Evento duplicado — sourceId=${source.id}, id=${duplicated.id}, circuitId=${source.circuitId}`);
-    void this.auditLogService
-      .log('CREATE', 'Event', duplicated.id, user.sub, {
-        oldValues: null,
-        newValues: { ...duplicated, duplicatedFromEventId: source.id } as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: duplicated.id }, 'Falha ao gravar audit log'));
 
     return this.toResponseWithDays(duplicated);
   }
@@ -519,21 +531,31 @@ export class EventsService {
       ...(dto.observations !== undefined && { observations: dto.observations }),
     };
 
-    const updated = isUpdatingParticipation
-      ? await this.updateWithParticipation(id, existing.status, updateData, dto.allCongregations, dto.congregationIds)
-      : await this.prisma.client.event.update({
-          where: { id },
-          data: updateData,
-          include: EVENT_CANCELLATION,
-        });
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      const saved: EventRecord = isUpdatingParticipation
+        ? await this.updateWithParticipation(
+            tx,
+            id,
+            existing.status,
+            updateData,
+            dto.allCongregations,
+            dto.congregationIds,
+          )
+        : await tx.event.update({ where: { id }, data: updateData, include: EVENT_CANCELLATION });
+
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'Event',
+        entityId: id,
+        userId: user.sub,
+        oldValues: existing,
+        newValues: saved,
+      });
+
+      return saved;
+    });
 
     this.logger.log(`Evento atualizado — id=${id}`);
-    void this.auditLogService
-      .log('UPDATE', 'Event', id, user.sub, {
-        oldValues: existing as unknown as Record<string, unknown>,
-        newValues: updated as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
     return this.toResponse(updated);
   }
 
@@ -580,18 +602,25 @@ export class EventsService {
       throw new UnprocessableEntityException('O evento já terminou: não é possível reabrir as inscrições');
     }
 
-    const updated = await this.updateWhileStatus(id, existing.status, {
-      status: dto.status,
-      ...registrationMilestones(existing.status, dto.status, now),
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      const saved = await this.updateWhileStatus(tx, id, existing.status, {
+        status: dto.status,
+        ...registrationMilestones(existing.status, dto.status, now),
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'Event',
+        entityId: id,
+        userId: user.sub,
+        oldValues: { status: existing.status },
+        newValues: { status: saved.status },
+      });
+
+      return saved;
     });
 
     this.logger.log(`Status do evento alterado — id=${id}, ${existing.status} → ${dto.status}`);
-    void this.auditLogService
-      .log('UPDATE', 'Event', id, user.sub, {
-        oldValues: { status: existing.status } as unknown as Record<string, unknown>,
-        newValues: { status: updated.status } as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
     return this.toResponse(updated);
   }
 
@@ -609,12 +638,13 @@ export class EventsService {
    * evento voltaria a um status que já deixou.
    */
   private async updateWhileStatus(
+    tx: Prisma.TransactionClient,
     id: string,
     status: EventStatus,
     data: Prisma.EventUpdateInput,
   ): Promise<EventRecord> {
     try {
-      return await this.prisma.client.event.update({ where: { id, status }, data, include: EVENT_CANCELLATION });
+      return await tx.event.update({ where: { id, status }, data, include: EVENT_CANCELLATION });
     } catch (err: unknown) {
       throw this.toStatusConflict(err);
     }
@@ -640,7 +670,7 @@ export class EventsService {
     checkCircuitOwnership(user, existing.circuitId);
 
     // O status é relido com o evento travado: publicado no meio, ele já pode ter inscrições.
-    const removedBuses = await this.prisma.client.$transaction(async (tx) => {
+    await this.prisma.client.$transaction(async (tx) => {
       await lockEvent(tx, id);
 
       const current = await tx.event.findUnique({ where: { id }, select: { status: true } });
@@ -661,16 +691,16 @@ export class EventsService {
 
       await tx.event.delete({ where: { id } });
 
-      return buses;
+      await this.auditRecorder.record(tx, {
+        action: 'DELETE',
+        entity: 'Event',
+        entityId: id,
+        userId: user.sub,
+        oldValues: { ...existing, buses },
+      });
     });
 
     this.logger.warn(`Evento removido (hard-delete) — id=${id}`);
-    void this.auditLogService
-      .log('DELETE', 'Event', id, user.sub, {
-        oldValues: { ...existing, buses: removedBuses },
-        newValues: null,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
   }
 
   async cancel(id: string, user: JwtPayload): Promise<EventResponse> {
@@ -695,34 +725,39 @@ export class EventsService {
     }
 
     // O status no `where` faz a transação inteira falhar se outra troca aconteceu depois da leitura.
-    const [updatedEvent] = await this.prisma.client
-      .$transaction([
-        this.prisma.client.event.update({
+    const updatedEvent = await this.prisma.client
+      .$transaction(async (tx) => {
+        const cancelled = await tx.event.update({
           where: { id, status: EventStatus.OPEN },
           data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: user.sub },
           include: EVENT_CANCELLATION,
-        }),
-        this.prisma.client.eventDay.updateMany({
+        });
+        await tx.eventDay.updateMany({
           where: { eventId: id, status: 'ACTIVE' },
           data: { status: 'CANCELLED' },
-        }),
-        this.prisma.client.congregationEventStatus.updateMany({
+        });
+        await tx.congregationEventStatus.updateMany({
           where: { eventId: id },
           data: { status: 'PENDING', finalizedById: null, finalizedAt: null },
-        }),
-        releaseSeats(this.prisma.client, { eventDay: { eventId: id } }),
-      ])
+        });
+        await releaseSeats(tx, { eventDay: { eventId: id } });
+
+        await this.auditRecorder.record(tx, {
+          action: 'UPDATE',
+          entity: 'Event',
+          entityId: id,
+          userId: user.sub,
+          oldValues: { status: event.status },
+          newValues: { status: cancelled.status },
+        });
+
+        return cancelled;
+      })
       .catch((err: unknown) => {
         throw this.toStatusConflict(err);
       });
 
     this.logger.log(`Evento cancelado — id=${id}. Dias ativos, status de congregações resetados`);
-    void this.auditLogService
-      .log('UPDATE', 'Event', id, user.sub, {
-        oldValues: { status: event.status } as unknown as Record<string, unknown>,
-        newValues: { status: 'CANCELLED' } as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
     return this.toResponse(updatedEvent);
   }
 
@@ -999,48 +1034,47 @@ export class EventsService {
    * passageiros inscritos, evitando corrida com inscrições concorrentes ou fechamento do evento.
    */
   private async updateWithParticipation(
+    tx: Prisma.TransactionClient,
     eventId: string,
     expectedStatus: string,
     updateData: Prisma.EventUpdateInput,
     allCongregationsInput?: boolean,
     congregationIdsInput?: string[],
   ): Promise<EventRecord> {
-    return this.prisma.client.$transaction(async (tx) => {
-      await lockEvent(tx, eventId);
+    await lockEvent(tx, eventId);
 
-      const locked = await tx.event.findUnique({ where: { id: eventId }, include: EVENT_CANCELLATION });
+    const locked = await tx.event.findUnique({ where: { id: eventId }, include: EVENT_CANCELLATION });
 
-      if (!locked) {
-        throw new NotFoundException('Evento não encontrado');
-      }
+    if (!locked) {
+      throw new NotFoundException('Evento não encontrado');
+    }
 
-      if (locked.status !== expectedStatus) {
-        throw new ConflictException('O status do evento mudou nesse meio-tempo. Confira o evento e tente de novo.');
-      }
+    if (locked.status !== expectedStatus) {
+      throw new ConflictException('O status do evento mudou nesse meio-tempo. Confira o evento e tente de novo.');
+    }
 
-      const participation = await this.resolveParticipationForUpdate(
-        tx,
-        locked,
-        allCongregationsInput,
-        congregationIdsInput,
-      );
+    const participation = await this.resolveParticipationForUpdate(
+      tx,
+      locked,
+      allCongregationsInput,
+      congregationIdsInput,
+    );
 
-      await tx.eventCongregation.deleteMany({ where: { eventId } });
+    await tx.eventCongregation.deleteMany({ where: { eventId } });
 
-      if (!participation.allCongregations) {
-        await tx.eventCongregation.createMany({
-          data: participation.congregationIds.map((congregationId) => ({ eventId, congregationId })),
-        });
-        await tx.congregationEventStatus.deleteMany({
-          where: { eventId, congregationId: { notIn: participation.congregationIds } },
-        });
-      }
-
-      return tx.event.update({
-        where: { id: eventId },
-        data: { ...updateData, allCongregations: participation.allCongregations },
-        include: EVENT_CANCELLATION,
+    if (!participation.allCongregations) {
+      await tx.eventCongregation.createMany({
+        data: participation.congregationIds.map((congregationId) => ({ eventId, congregationId })),
       });
+      await tx.congregationEventStatus.deleteMany({
+        where: { eventId, congregationId: { notIn: participation.congregationIds } },
+      });
+    }
+
+    return tx.event.update({
+      where: { id: eventId },
+      data: { ...updateData, allCongregations: participation.allCongregations },
+      include: EVENT_CANCELLATION,
     });
   }
 

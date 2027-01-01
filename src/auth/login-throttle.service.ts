@@ -82,9 +82,12 @@ export class LoginThrottleService {
     return this.hashEmail(email).slice(0, LOG_KEY_LENGTH);
   }
 
-  /** Zera a contagem. Devolve a operação do Prisma, para caber também numa transação em lote. */
-  clear(email: string): Prisma.PrismaPromise<Prisma.BatchPayload> {
-    return this.prisma.client.loginThrottle.deleteMany({ where: { keyHash: this.hashEmail(email) } });
+  /** Zera a contagem. Dentro de uma transação, passe o `tx` dela. */
+  clear(
+    email: string,
+    db: Pick<Prisma.TransactionClient, 'loginThrottle'> = this.prisma.client,
+  ): Prisma.PrismaPromise<Prisma.BatchPayload> {
+    return db.loginThrottle.deleteMany({ where: { keyHash: this.hashEmail(email) } });
   }
 
   /** De hora em hora, e não por dia: e-mails inventados também criam linha, e ela só vale até `RESET_MS`. */

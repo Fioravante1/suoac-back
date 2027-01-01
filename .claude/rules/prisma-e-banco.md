@@ -102,6 +102,57 @@ avisado:
 longa, como criação de índice grande ou backfill. O teto de tempo é da janela do healthcheck, não de um
 limite por statement.
 
+### Auditoria e prazo de retenção
+
+`audit_logs` é gravada só pelo `AuditRecorder` (`src/audit-log/audit-recorder.service.ts`). O que vai para
+`details` está em `src/audit-log/audit-fields.ts`, campo a campo: coluna nova no schema não compila enquanto
+não for classificada. O `test/audit-transaction.e2e-spec.ts` confere toda rota de escrita da matriz de acesso.
+
+**Fazer**
+
+- Registrar toda escrita sensível com `await this.auditRecorder.record(tx, …)` (ou `recordMany`), dentro da
+  mesma transação da escrita. Se um dos dois falhar, nenhum fica.
+- Gravar o id do recurso, o autor, a ação e os nomes dos campos alterados. Passe o registro de antes e o de
+  depois: o recorder monta `changedFields` e descarta o valor pessoal.
+- Informar o autor: `userId` de quem está autenticado. Sem conta, `userId: null` com `actor`: `SYSTEM` para
+  job, `INVITEE` para quem age pelo link do convite.
+- Registrar todo arquivo exportado com `await this.auditRecorder.recordExport(…)`, depois de gerá-lo e antes de
+  devolvê-lo. Se o registro falhar, a rota responde `500` e o arquivo não sai.
+- Classificar como `name-only` a coluna com nome de pessoa, celular, e-mail, RG ou texto livre.
+- Definir o prazo de retenção ao criar tabela com dado pessoal, com a limpeza em lotes. A auditoria guarda 2
+  anos (`audit-retention.service.ts`).
+
+**Não fazer**
+
+- Não chamar `auditLog.create` direto nem deixar gravação sem `await` (o lint recusa os dois).
+- Não gravar nome, celular, RG, e-mail nem observações, nem dentro de um registro relacionado.
+- Não usar `as unknown as` para montar o registro. Se o tipo recusou, falta a regra do campo.
+- Não mandar e-mail nem gerar arquivo dentro da transação.
+- Não travar linha de `users` com `FOR UPDATE`: o registro referencia a conta de quem age, e duas pessoas
+  editando a conta uma da outra dariam deadlock. Use `lockUser`, ou `lockUsersInOrder` se a escrita muda o
+  e-mail.
+
+```ts
+// Errado: fora da transação, sem espera e com o celular no registro
+void this.auditLog.create({ data: { action: 'UPDATE', entity: 'User', entityId: id, details: { phone } } });
+
+// Correto
+await this.prisma.client.$transaction(async (tx) => {
+  const saved = await tx.user.update({ where: { id }, data });
+  await this.auditRecorder.record(tx, {
+    action: 'UPDATE',
+    entity: 'User',
+    entityId: id,
+    userId: caller.sub,
+    oldValues: existing,
+    newValues: saved,
+  });
+});
+```
+
+`scripts/remove-audit-personal-data.ts` tira os valores pessoais dos registros antigos. Sem argumento, só
+conta. Em staging e produção, nem a simulação roda sem autorização do usuário.
+
 ### Seed
 - O seed é configurado em `prisma.config.ts` (campo `migrations.seed`), **não** no `package.json`.
 - O arquivo de seed fica em `prisma/seed.ts` e usa `PrismaClient` + `@prisma/adapter-pg` diretamente (sem NestJS).

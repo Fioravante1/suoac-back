@@ -1,6 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { Prisma, type PrismaClient } from '../generated/prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
@@ -47,8 +47,8 @@ describe('SeatReassignmentService', () => {
     } as never);
 
     const prisma = { client: prismaMock } as unknown as PrismaService;
-    const auditLogService = new AuditLogService(prisma);
-    service = new SeatReassignmentService(prisma, auditLogService, new SeatAllocationService(auditLogService));
+    const auditRecorder = new AuditRecorder(prisma);
+    service = new SeatReassignmentService(prisma, auditRecorder, new SeatAllocationService(auditRecorder));
   });
 
   it('deve trocar a poltrona e registrar na auditoria a anterior e a nova', async () => {
@@ -76,6 +76,7 @@ describe('SeatReassignmentService', () => {
         details: {
           oldValues: { busId: 'bus-1', seatNumber: 7 },
           newValues: { eventPassengerId: 'ep-1', eventDayId: 'day-1', busId: 'bus-2', seatNumber: 12 },
+          changedFields: ['busId', 'seatNumber'],
         },
       },
     });

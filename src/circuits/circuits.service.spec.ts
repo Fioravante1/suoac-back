@@ -2,7 +2,7 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CircuitsService } from './circuits.service';
@@ -36,10 +36,11 @@ function buildCircuit(overrides: Partial<CircuitResponse> = {}): CircuitResponse
 describe('CircuitsService', () => {
   let service: CircuitsService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
-  let auditLogService: { log: jest.Mock };
+  let auditRecorder: { record: jest.Mock };
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
     const module = await Test.createTestingModule({
       providers: [
@@ -48,12 +49,12 @@ describe('CircuitsService', () => {
           provide: PrismaService,
           useValue: { client: prismaMock },
         },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditRecorder, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
       ],
     }).compile();
 
     service = module.get(CircuitsService);
-    auditLogService = module.get(AuditLogService);
+    auditRecorder = module.get(AuditRecorder);
   });
 
   // ── findOwn ──────────────────────────────────────────────────
@@ -215,12 +216,16 @@ describe('CircuitsService', () => {
         data: { name: 'SP-02' },
         select: expect.any(Object),
       });
-      expect(auditLogService.log).toHaveBeenCalledWith(
-        'UPDATE',
-        'Circuit',
-        existing.id,
-        user.sub,
-        expect.objectContaining({ oldValues: expect.any(Object), newValues: expect.any(Object) }),
+      expect(auditRecorder.record).toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({
+          action: 'UPDATE',
+          entity: 'Circuit',
+          entityId: existing.id,
+          userId: user.sub,
+          oldValues: expect.any(Object),
+          newValues: expect.any(Object),
+        }),
       );
     });
 

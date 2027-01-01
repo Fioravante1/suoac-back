@@ -8,7 +8,8 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import type { AuditSnapshot } from '../audit-log/audit-fields';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { AuthService } from '../auth/auth.service';
 import type { AuthResponse } from '../auth/interfaces/auth-response.interface';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -68,6 +69,12 @@ interface InvitationWithContext extends InvitationRow {
   createdBy: { name: string };
 }
 
+interface InvitationAudit {
+  userId: string;
+  oldValues: AuditSnapshot<'Invitation'>;
+  newValues: AuditSnapshot<'Invitation'>;
+}
+
 /** Nomes que o convite carrega para a tela de aceite e para o e-mail. */
 const CONTEXT_INCLUDE = {
   circuit: { select: { name: true, city: true, state: true } },
@@ -84,7 +91,7 @@ export class InvitationsService {
     private readonly prisma: PrismaService,
     private readonly hashingService: HashingService,
     private readonly emailSender: EmailSender,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly authService: AuthService,
     private readonly loginThrottle: LoginThrottleService,
     config: ConfigService,
@@ -159,13 +166,6 @@ export class InvitationsService {
         congregation: invitation.congregation.name,
       }),
     );
-
-    void this.auditLogService
-      .log('CREATE', 'User', user.id, user.id, {
-        oldValues: null,
-        newValues: { invitationId: invitation.id, role: user.role, congregationId: user.congregationId },
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: user.id }, 'Falha ao gravar audit log'));
 
     return session;
   }
@@ -252,19 +252,31 @@ export class InvitationsService {
     await this.assertCanBeInvited(email, congregation.circuitId, congregation.id, input.role);
 
     const token = this.generateToken();
-    const invitation = await this.prisma.client.invitation.create({
-      data: {
-        name: input.name,
-        email,
-        phone: this.normalizePhone(input.phone),
-        role: input.role,
-        tokenHash: this.hashToken(token),
-        expiresAt: this.newExpiration(),
-        circuitId: congregation.circuitId,
-        congregationId: congregation.id,
-        createdById: user.sub,
-      },
-      include: { createdBy: { select: { name: true } } },
+    const invitation = await this.prisma.client.$transaction(async (tx) => {
+      const created = await tx.invitation.create({
+        data: {
+          name: input.name,
+          email,
+          phone: this.normalizePhone(input.phone),
+          role: input.role,
+          tokenHash: this.hashToken(token),
+          expiresAt: this.newExpiration(),
+          circuitId: congregation.circuitId,
+          congregationId: congregation.id,
+          createdById: user.sub,
+        },
+        include: { createdBy: { select: { name: true } } },
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'CREATE',
+        entity: 'Invitation',
+        entityId: created.id,
+        userId: user.sub,
+        newValues: created,
+      });
+
+      return created;
     });
 
     this.logger.log(`Convite criado — invitationId=${invitation.id} congregationId=${congregation.id}`);
@@ -289,13 +301,22 @@ export class InvitationsService {
     await this.assertCanBeInvited(invitation.email, invitation.circuitId, invitation.congregationId, invitation.role);
 
     const token = this.generateToken();
-    const updated = await this.updateWhilePending(id, {
-      tokenHash: this.hashToken(token),
-      expiresAt: this.newExpiration(),
-      declinedAt: null,
-      declineReason: null,
-      renewalRequestedAt: null,
-    });
+    const expiresAt = this.newExpiration();
+    const updated = await this.updateWhilePending(
+      id,
+      {
+        tokenHash: this.hashToken(token),
+        expiresAt,
+        declinedAt: null,
+        declineReason: null,
+        renewalRequestedAt: null,
+      },
+      {
+        userId: user.sub,
+        oldValues: { expiresAt: invitation.expiresAt, declinedAt: invitation.declinedAt },
+        newValues: { expiresAt, declinedAt: null, action: 'RESEND' },
+      },
+    );
 
     this.logger.log(`Convite reenviado — invitationId=${id}`);
 
@@ -318,7 +339,12 @@ export class InvitationsService {
       return this.toResponse(invitation);
     }
 
-    const revoked = await this.updateWhilePending(id, { revokedAt: new Date() });
+    const revokedAt = new Date();
+    const revoked = await this.updateWhilePending(
+      id,
+      { revokedAt },
+      { userId: user.sub, oldValues: { revokedAt: null }, newValues: { revokedAt } },
+    );
 
     this.logger.log(`Convite revogado — invitationId=${id}`);
 
@@ -387,6 +413,18 @@ export class InvitationsService {
           },
         });
 
+        await this.auditRecorder.record(tx, {
+          action: 'CREATE',
+          entity: 'User',
+          entityId: createdUser.id,
+          userId: createdUser.id,
+          newValues: {
+            invitationId: invitation.id,
+            role: createdUser.role,
+            congregationId: createdUser.congregationId,
+          },
+        });
+
         return createdUser;
       });
     } catch (err: unknown) {
@@ -404,22 +442,41 @@ export class InvitationsService {
    * aceite, a revogação ou outra recusa chegaram entre a leitura e este ponto,
    * relê e responde com o estado verdadeiro, então há um único vencedor. O
    * token no filtro impede que um link já trocado por um reenvio recuse o
-   * convite novo.
+   * convite novo. Quem recusa ainda não tem conta: o registro sai sem `userId`, com o convidado como ator.
    */
   private async claimDecline(invitation: InvitationWithContext, reason: InvitationDeclineReason): Promise<void> {
-    const claimed = await this.prisma.client.invitation.updateMany({
-      where: {
-        id: invitation.id,
-        tokenHash: invitation.tokenHash,
-        usedAt: null,
-        revokedAt: null,
-        declinedAt: null,
-        expiresAt: { gt: new Date() },
-      },
-      data: { declinedAt: new Date(), declineReason: reason },
+    const declinedAt = new Date();
+    const wasDeclined = await this.prisma.client.$transaction(async (tx) => {
+      const { count } = await tx.invitation.updateMany({
+        where: {
+          id: invitation.id,
+          tokenHash: invitation.tokenHash,
+          usedAt: null,
+          revokedAt: null,
+          declinedAt: null,
+          expiresAt: { gt: declinedAt },
+        },
+        data: { declinedAt, declineReason: reason },
+      });
+
+      if (count !== 1) {
+        return false;
+      }
+
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'Invitation',
+        entityId: invitation.id,
+        userId: null,
+        oldValues: { declinedAt: null },
+        newValues: { declinedAt },
+        actor: { type: 'INVITEE' },
+      });
+
+      return true;
     });
 
-    if (claimed.count === 1) {
+    if (wasDeclined) {
       return;
     }
 
@@ -539,9 +596,18 @@ export class InvitationsService {
    * incondicional reviveria ou revogaria um convite já consumido. Quando perde
    * a corrida, responde com o estado verdadeiro.
    */
-  private async updateWhilePending(id: string, data: Prisma.InvitationUpdateInput): Promise<InvitationRow> {
+  private async updateWhilePending(
+    id: string,
+    data: Prisma.InvitationUpdateInput,
+    audit: InvitationAudit,
+  ): Promise<InvitationRow> {
     try {
-      return await this.prisma.client.invitation.update({ where: { id, usedAt: null, revokedAt: null }, data });
+      return await this.prisma.client.$transaction(async (tx) => {
+        const updated = await tx.invitation.update({ where: { id, usedAt: null, revokedAt: null }, data });
+        await this.auditRecorder.record(tx, { action: 'UPDATE', entity: 'Invitation', entityId: id, ...audit });
+
+        return updated;
+      });
     } catch (err: unknown) {
       if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025')) {
         throw err;
@@ -681,9 +747,9 @@ export class InvitationsService {
   private async linkExistingUserInTransaction(
     invitation: InvitationWithContext,
     existingUser: SessionUserRow,
-  ): Promise<string> {
+  ): Promise<void> {
     try {
-      return await this.prisma.client.$transaction(async (tx) => {
+      await this.prisma.client.$transaction(async (tx) => {
         if (invitation.role === UserRole.CONGREGATION_ASSISTANT) {
           await this.assertNoActiveAssistant(tx, invitation.congregationId);
         }
@@ -735,7 +801,18 @@ export class InvitationsService {
           },
         });
 
-        return createdLink.id;
+        await this.auditRecorder.record(tx, {
+          action: 'CREATE',
+          entity: 'UserCongregation',
+          entityId: createdLink.id,
+          userId: existingUser.id,
+          newValues: {
+            invitationId: invitation.id,
+            userId: existingUser.id,
+            congregationId: invitation.congregationId,
+            role: invitation.role,
+          },
+        });
       });
     } catch (err: unknown) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
@@ -783,7 +860,7 @@ export class InvitationsService {
 
     await this.loginThrottle.clear(invitation.email);
 
-    const linkId = await this.linkExistingUserInTransaction(invitation, existingUser);
+    await this.linkExistingUserInTransaction(invitation, existingUser);
 
     const session = await this.authService.issueSession(existingUser);
 
@@ -800,18 +877,6 @@ export class InvitationsService {
         congregation: invitation.congregation.name,
       }),
     );
-
-    void this.auditLogService
-      .log('CREATE', 'UserCongregation', linkId, existingUser.id, {
-        oldValues: null,
-        newValues: {
-          invitationId: invitation.id,
-          userId: existingUser.id,
-          congregationId: invitation.congregationId,
-          role: invitation.role,
-        },
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: linkId }, 'Falha ao gravar audit log'));
 
     return session;
   }

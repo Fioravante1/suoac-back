@@ -2,7 +2,7 @@ import { ConflictException, ForbiddenException, NotFoundException } from '@nestj
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CongregationsService } from './congregations.service';
@@ -77,21 +77,22 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
 describe('CongregationsService', () => {
   let service: CongregationsService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
-  let auditLogService: { log: jest.Mock };
+  let auditRecorder: { record: jest.Mock };
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
 
     const module = await Test.createTestingModule({
       providers: [
         CongregationsService,
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditRecorder, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
       ],
     }).compile();
 
     service = module.get(CongregationsService);
-    auditLogService = module.get(AuditLogService);
+    auditRecorder = module.get(AuditRecorder);
   });
 
   // ── create ────────────────────────────────────────────────────
@@ -120,12 +121,15 @@ describe('CongregationsService', () => {
           circuitId,
         },
       });
-      expect(auditLogService.log).toHaveBeenCalledWith(
-        'CREATE',
-        'Congregation',
-        expect.any(String),
-        user.sub,
-        expect.objectContaining({ oldValues: null, newValues: expect.any(Object) }),
+      expect(auditRecorder.record).toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({
+          action: 'CREATE',
+          entity: 'Congregation',
+          entityId: expect.any(String),
+          userId: user.sub,
+          newValues: expect.any(Object),
+        }),
       );
     });
 
@@ -260,12 +264,16 @@ describe('CongregationsService', () => {
         where: { id: existing.id },
         data: { name: 'Novo Nome' },
       });
-      expect(auditLogService.log).toHaveBeenCalledWith(
-        'UPDATE',
-        'Congregation',
-        existing.id,
-        user.sub,
-        expect.objectContaining({ oldValues: expect.any(Object), newValues: expect.any(Object) }),
+      expect(auditRecorder.record).toHaveBeenCalledWith(
+        prismaMock,
+        expect.objectContaining({
+          action: 'UPDATE',
+          entity: 'Congregation',
+          entityId: existing.id,
+          userId: user.sub,
+          oldValues: expect.any(Object),
+          newValues: expect.any(Object),
+        }),
       );
     });
 
@@ -326,12 +334,13 @@ describe('CongregationsService', () => {
         where: { id: existing.id },
         data: { isActive: false },
       });
-      expect(auditLogService.log).toHaveBeenCalledWith(
-        'DEACTIVATE',
-        'Congregation',
-        existing.id,
-        user.sub,
+      expect(auditRecorder.record).toHaveBeenCalledWith(
+        prismaMock,
         expect.objectContaining({
+          action: 'DEACTIVATE',
+          entity: 'Congregation',
+          entityId: existing.id,
+          userId: user.sub,
           oldValues: expect.objectContaining({ isActive: true }),
           newValues: expect.objectContaining({ isActive: false }),
         }),

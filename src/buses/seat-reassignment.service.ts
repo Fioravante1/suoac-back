@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership } from '../common/authorization/circuit-ownership.util';
 import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
@@ -34,7 +34,7 @@ export class SeatReassignmentService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly seatAllocationService: SeatAllocationService,
   ) {}
 
@@ -120,11 +120,13 @@ export class SeatReassignmentService {
       where: { id: current.id },
       data: { busId: dto.busId, seatNumber: dto.seatNumber },
     });
-    await tx.auditLog.create({
-      data: this.auditLogService.buildCreateData('UPDATE', 'EventPassengerDay', current.id, userId, {
-        oldValues: { busId: current.busId, seatNumber: current.seatNumber },
-        newValues: { eventPassengerId, eventDayId, busId: dto.busId, seatNumber: dto.seatNumber },
-      }),
+    await this.auditRecorder.record(tx, {
+      action: 'UPDATE',
+      entity: 'EventPassengerDay',
+      entityId: current.id,
+      userId,
+      oldValues: { busId: current.busId, seatNumber: current.seatNumber },
+      newValues: { eventPassengerId, eventDayId, busId: dto.busId, seatNumber: dto.seatNumber },
     });
 
     this.logger.log(`Poltrona trocada — id=${eventPassengerId}, eventDayId=${eventDayId}, busId=${dto.busId}`);

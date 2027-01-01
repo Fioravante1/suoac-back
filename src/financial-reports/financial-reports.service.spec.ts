@@ -1,7 +1,7 @@
 import { ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import type { FinancialReportPdfData } from '../common/pdf/interfaces/financial-report-pdf.interface';
 import { PdfService } from '../common/pdf/pdf.service';
@@ -47,22 +47,23 @@ describe('FinancialReportsService', () => {
     generateS26Report: jest.Mock<Promise<Buffer>, [FinancialReportPdfData]>;
     generateS44Report: jest.Mock<Promise<Buffer>, [FinancialReportPdfData]>;
   };
-  let auditLogMock: { log: jest.Mock };
+  let auditMock: { recordExport: jest.Mock };
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
     pdfServiceMock = {
       generateS26Report: jest.fn().mockResolvedValue(Buffer.from('%PDF-1.7 s26')),
       generateS44Report: jest.fn().mockResolvedValue(Buffer.from('%PDF-1.7 s44')),
     };
-    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
+    auditMock = { recordExport: jest.fn().mockResolvedValue(undefined) };
 
     const module = await Test.createTestingModule({
       providers: [
         FinancialReportsService,
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: PdfService, useValue: pdfServiceMock },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
       ],
     }).compile();
 
@@ -249,12 +250,13 @@ describe('FinancialReportsService', () => {
       expect(result.buffer).toBeInstanceOf(Buffer);
       expect(pdfServiceMock.generateS26Report).toHaveBeenCalledTimes(1);
       expect(pdfServiceMock.generateS44Report).not.toHaveBeenCalled();
-      expect(auditLogMock.log).toHaveBeenCalledWith(
-        'EXPORT',
-        'FinancialReport',
-        EVENT_ID,
-        USER_ID,
-        expect.objectContaining({ newValues: expect.objectContaining({ form: 's26' }) }),
+      expect(auditMock.recordExport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entity: 'FinancialReport',
+          entityId: EVENT_ID,
+          userId: USER_ID,
+          metadata: expect.objectContaining({ form: 's26' }),
+        }),
       );
     });
 

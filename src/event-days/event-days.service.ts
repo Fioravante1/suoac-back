@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { EVENT_ERROR_CODES, fieldErrorBody } from '../common/exceptions/field-error.util';
 import { releaseSeats } from '../buses/seat-release.util';
@@ -33,7 +33,7 @@ export class EventDaysService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   async findByEvent(eventId: string, user: JwtPayload): Promise<EventDayResponse[]> {
@@ -108,7 +108,7 @@ export class EventDaysService {
 
     const date = new Date(`${dto.date}T00:00:00Z`);
 
-    const { created, renumbered } = await this.prisma.client
+    const created = await this.prisma.client
       .$transaction(async (tx) => {
         await lockEvent(tx, eventId);
 
@@ -162,7 +162,17 @@ export class EventDaysService {
 
         const changes = await this.renumberDays(tx, eventId);
 
-        return { created: await tx.eventDay.findUniqueOrThrow({ where: { id: day.id } }), renumbered: changes };
+        const saved = await tx.eventDay.findUniqueOrThrow({ where: { id: day.id } });
+
+        await this.auditRecorder.record(tx, {
+          action: 'CREATE',
+          entity: 'EventDay',
+          entityId: saved.id,
+          userId: user.sub,
+          newValues: { ...saved, renumberedDays: changes },
+        });
+
+        return saved;
       })
       .catch((err: unknown) => {
         // Duas requisições na mesma data só chegam ao unique do banco se o lock falhar; o campo
@@ -175,13 +185,6 @@ export class EventDaysService {
       });
 
     this.logger.log(`Dia do evento criado — id=${created.id}, eventId=${eventId}`);
-
-    void this.auditLogService
-      .log('CREATE', 'EventDay', created.id, user.sub, {
-        oldValues: null,
-        newValues: { ...created, renumberedDays: renumbered } as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: created.id }, 'Falha ao gravar audit log'));
 
     return this.toResponse(created);
   }
@@ -207,22 +210,28 @@ export class EventDaysService {
       throw new UnprocessableEntityException('Não é possível editar um dia cancelado');
     }
 
-    const updated = await this.prisma.client.eventDay.update({
-      where: { id },
-      data: {
-        ...(dto.departureTime !== undefined && { departureTime: dto.departureTime }),
-        ...(dto.returnTime !== undefined && { returnTime: dto.returnTime }),
-      },
+    const updated = await this.prisma.client.$transaction(async (tx) => {
+      const saved = await tx.eventDay.update({
+        where: { id },
+        data: {
+          ...(dto.departureTime !== undefined && { departureTime: dto.departureTime }),
+          ...(dto.returnTime !== undefined && { returnTime: dto.returnTime }),
+        },
+      });
+
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'EventDay',
+        entityId: id,
+        userId: user.sub,
+        oldValues: day,
+        newValues: saved,
+      });
+
+      return saved;
     });
 
     this.logger.log(`Dia do evento atualizado — id=${id}, eventId=${day.eventId}`);
-
-    void this.auditLogService
-      .log('UPDATE', 'EventDay', id, user.sub, {
-        oldValues: day as unknown as Record<string, unknown>,
-        newValues: updated as unknown as Record<string, unknown>,
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
 
     return this.toResponse(updated);
   }
@@ -271,6 +280,14 @@ export class EventDaysService {
       });
       const updated = await tx.eventDay.update({ where: { id }, data: { status: EventDayStatus.CANCELLED } });
       await releaseSeats(tx, { eventDayId: id });
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'EventDay',
+        entityId: id,
+        userId: user.sub,
+        oldValues: { status: current.status },
+        newValues: { status: updated.status },
+      });
 
       if (activeDaysCount > 1) {
         return { result: updated, previousStatus: current.status, cancelledEventStatus: null };
@@ -283,6 +300,14 @@ export class EventDaysService {
       await tx.congregationEventStatus.updateMany({
         where: { eventId: day.eventId },
         data: { status: 'PENDING', finalizedById: null, finalizedAt: null },
+      });
+      await this.auditRecorder.record(tx, {
+        action: 'UPDATE',
+        entity: 'Event',
+        entityId: day.eventId,
+        userId: user.sub,
+        oldValues: { status: current.event.status },
+        newValues: { status: EventStatus.CANCELLED },
       });
 
       return { result: updated, previousStatus: current.status, cancelledEventStatus: current.event.status };
@@ -299,20 +324,7 @@ export class EventDaysService {
       this.logger.log(
         `Último dia ativo cancelado — eventId=${day.eventId}. Evento transicionado para CANCELLED, status de congregações resetados`,
       );
-      void this.auditLogService
-        .log('UPDATE', 'Event', day.eventId, user.sub, {
-          oldValues: { status: cancelledEventStatus },
-          newValues: { status: EventStatus.CANCELLED },
-        })
-        .catch((err: unknown) => this.logger.error({ err, entityId: day.eventId }, 'Falha ao gravar audit log'));
     }
-
-    void this.auditLogService
-      .log('UPDATE', 'EventDay', id, user.sub, {
-        oldValues: { status: previousStatus },
-        newValues: { status: EventDayStatus.CANCELLED },
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
 
     return this.toResponse(result);
   }
@@ -333,7 +345,7 @@ export class EventDaysService {
 
     // Status e contagem são lidos de novo com o evento travado: dois DELETE em paralelo, ou um
     // cancelamento no meio, não podem deixar o evento sem dia nem apagar dia de evento já aberto.
-    const { renumbered, removedBuses } = await this.prisma.client.$transaction(async (tx) => {
+    await this.prisma.client.$transaction(async (tx) => {
       await lockEvent(tx, day.eventId);
 
       const locked = await tx.event.findUnique({ where: { id: day.eventId }, select: { status: true } });
@@ -364,17 +376,19 @@ export class EventDaysService {
 
       await tx.eventDay.delete({ where: { id } });
 
-      return { renumbered: await this.renumberDays(tx, day.eventId), removedBuses: buses };
+      const renumberedDays = await this.renumberDays(tx, day.eventId);
+
+      await this.auditRecorder.record(tx, {
+        action: 'DELETE',
+        entity: 'EventDay',
+        entityId: id,
+        userId: user.sub,
+        oldValues: { ...day, buses },
+        newValues: { renumberedDays },
+      });
     });
 
     this.logger.warn(`Dia do evento removido (hard-delete) — id=${id}, eventId=${day.eventId}`);
-
-    void this.auditLogService
-      .log('DELETE', 'EventDay', id, user.sub, {
-        oldValues: { ...day, buses: removedBuses },
-        newValues: { renumberedDays: renumbered },
-      })
-      .catch((err: unknown) => this.logger.error({ err, entityId: id }, 'Falha ao gravar audit log'));
   }
 
   private dateConflict(): ConflictException {

@@ -1,9 +1,10 @@
+import { createHash } from 'crypto';
 import request from 'supertest';
 import type { AuthResponse } from '../src/auth/interfaces/auth-response.interface';
 import { UserRole } from '../src/generated/prisma/enums';
 import { createTestUser, loginAs } from './support/auth';
 import { createTestApp, type TestAppContext } from './support/create-test-app';
-import { truncateAllTables } from './support/database';
+import { truncateAllTables, waitForBlockedConnections } from './support/database';
 
 const PASSWORD = 'SenhaForte@123';
 const TARGET_EMAIL = 'alvo@suoac.test';
@@ -153,5 +154,109 @@ describe('Mudança na conta encerra o acesso na hora (e2e)', () => {
     await ctx.prisma.user.update({ where: { id: scenario.targetId }, data: { isActive: false } });
 
     await expectAccessEnded(target, scenario);
+  });
+
+  describe('com login e renovação no meio da mudança', () => {
+    interface Race {
+      changeStatus: number;
+      loginStatus: number;
+      /** Sessões que a pessoa tem em mãos no fim: a antiga e, se saíram, a do login e a renovada. */
+      sessions: AuthResponse[];
+    }
+
+    async function settle(pending: request.Test): Promise<{ status: number; body: AuthResponse }> {
+      const { status, body } = await pending;
+
+      return { status, body: body as AuthResponse };
+    }
+
+    /**
+     * Segura a sessão antiga: a mudança para depois de gravar a conta e antes de confirmar. Nesse intervalo
+     * a pessoa entra de novo e renova a sessão antiga, ainda lendo a conta como era; o login espera a mudança.
+     */
+    async function raceWithChange(target: AuthResponse, change: request.Test): Promise<Race> {
+      const [{ pendingChange }, { pendingRefresh }, { pendingLogin }] = await ctx.prisma.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM sessions FOR UPDATE`;
+          const pendingChange = change.then(({ status }) => status);
+          await waitForBlockedConnections(ctx.prisma, 1);
+          const pendingLogin = settle(
+            request(ctx.app.getHttpServer()).post('/auth/login').send({ email: TARGET_EMAIL, password: PASSWORD }),
+          );
+          await waitForBlockedConnections(ctx.prisma, 2);
+          const pendingRefresh = settle(refresh(target));
+          await waitForBlockedConnections(ctx.prisma, 3);
+
+          // Embrulhadas, para a transação terminar sem esperar por elas.
+          return [{ pendingChange }, { pendingRefresh }, { pendingLogin }] as const;
+        },
+        { timeout: 15_000 },
+      );
+      const [changeStatus, login, renewed] = await Promise.all([pendingChange, pendingLogin, pendingRefresh]);
+      const issued = [login, renewed].filter(({ status }) => status === 200).map(({ body }) => body);
+
+      return { changeStatus, loginStatus: login.status, sessions: [target, ...issued] };
+    }
+
+    function asAdmin(method: 'patch' | 'delete', id: string, { accessToken }: AuthResponse): request.Test {
+      return request(ctx.app.getHttpServer())[method](`/users/${id}`).set('Authorization', `Bearer ${accessToken}`);
+    }
+
+    it('nenhuma sessão da conta desativada continua valendo', async () => {
+      const scenario = await seed();
+      const target = await loginAs(ctx.app, TARGET_EMAIL, PASSWORD);
+      const admin = await loginAs(ctx.app, ADMIN_EMAIL, PASSWORD);
+
+      const race = await raceWithChange(target, asAdmin('delete', scenario.targetId, admin));
+
+      expect(race).toMatchObject({ changeStatus: 204, loginStatus: 401 });
+      for (const session of race.sessions) {
+        await expectAccessEnded(session, scenario);
+      }
+    });
+
+    it('o papel antigo não vale em nenhuma sessão', async () => {
+      const scenario = await seed();
+      const target = await loginAs(ctx.app, TARGET_EMAIL, PASSWORD);
+      const admin = await loginAs(ctx.app, ADMIN_EMAIL, PASSWORD);
+      const role = UserRole.CONGREGATION_ASSISTANT;
+
+      const race = await raceWithChange(target, asAdmin('patch', scenario.targetId, admin).send({ role }));
+
+      expect(race).toMatchObject({ changeStatus: 200, loginStatus: 401 });
+      for (const session of race.sessions) {
+        await get('/users/me', session).expect(401);
+      }
+      await refresh(target).expect(401);
+
+      const { user } = await loginAs(ctx.app, TARGET_EMAIL, PASSWORD);
+      expect(user.role).toBe(role);
+    });
+
+    it('a senha antiga não abre sessão que sobreviva à redefinição', async () => {
+      const scenario = await seed();
+      const target = await loginAs(ctx.app, TARGET_EMAIL, PASSWORD);
+      const token = 'a'.repeat(64);
+      const newPassword = 'OutraSenha@456';
+      await ctx.prisma.passwordResetRequest.create({
+        data: {
+          email: TARGET_EMAIL,
+          userId: scenario.targetId,
+          tokenHash: createHash('sha256').update(token).digest('hex'),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+
+      const race = await raceWithChange(
+        target,
+        request(ctx.app.getHttpServer()).post('/auth/password-resets').send({ token, newPassword }),
+      );
+
+      expect(race).toMatchObject({ changeStatus: 204, loginStatus: 401 });
+      for (const session of race.sessions) {
+        await expectAccessEnded(session, scenario);
+      }
+      await expectAccessKept(await loginAs(ctx.app, TARGET_EMAIL, newPassword));
+    });
   });
 });

@@ -6,7 +6,7 @@ import {
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { checkCircuitOwnership, checkCongregationPermission } from '../common/authorization/circuit-ownership.util';
 import { resolveCongregationScope } from '../common/authorization/congregation-scope.util';
@@ -75,7 +75,7 @@ export class RefundsService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
     private readonly pdfService: PdfService,
     private readonly xlsxService: XlsxService,
   ) {}
@@ -172,18 +172,12 @@ export class RefundsService {
         include: { congregation: { select: { name: true } } },
       });
 
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('CREATE', 'Refund', refund.id, user.sub, {
-          oldValues: null,
-          newValues: {
-            id: refund.id,
-            eventId: refund.eventId,
-            congregationId: refund.congregationId,
-            amount: formatMoney(refund.amount),
-            refundedAt: refund.refundedAt.toISOString(),
-            observations: refund.observations,
-          },
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'CREATE',
+        entity: 'Refund',
+        entityId: refund.id,
+        userId: user.sub,
+        newValues: { ...refund, amount: formatMoney(refund.amount) },
       });
 
       return refund;
@@ -215,18 +209,12 @@ export class RefundsService {
     await this.prisma.client.$transaction(async (tx: Prisma.TransactionClient) => {
       await tx.refund.delete({ where: { id } });
 
-      await tx.auditLog.create({
-        data: this.auditLogService.buildCreateData('DELETE', 'Refund', id, user.sub, {
-          oldValues: {
-            id: refund.id,
-            eventId: refund.eventId,
-            congregationId: refund.congregationId,
-            amount: formatMoney(refund.amount),
-            refundedAt: refund.refundedAt.toISOString(),
-            observations: refund.observations,
-          },
-          newValues: null,
-        }),
+      await this.auditRecorder.record(tx, {
+        action: 'DELETE',
+        entity: 'Refund',
+        entityId: id,
+        userId: user.sub,
+        oldValues: { ...refund, amount: formatMoney(refund.amount) },
       });
     });
 
@@ -257,20 +245,22 @@ export class RefundsService {
     };
 
     const format = query.format ?? 'xlsx';
-    if (format === 'pdf') {
-      const buffer = await this.pdfService.generateRefundsSummaryPdf(exportData);
-      return {
-        buffer,
-        filename: `devolucoes-${eventId}.pdf`,
-        contentType: PDF_CONTENT_TYPE,
-      };
-    }
+    const buffer =
+      format === 'pdf'
+        ? await this.pdfService.generateRefundsSummaryPdf(exportData)
+        : await this.xlsxService.generateRefundsSummary(exportData);
 
-    const buffer = await this.xlsxService.generateRefundsSummary(exportData);
+    await this.auditRecorder.recordExport({
+      entity: 'RefundsSummary',
+      entityId: eventId,
+      userId: user.sub,
+      metadata: { eventId, circuitId: event.circuitId, format, totalCongregations: summary.congregations.length },
+    });
+
     return {
       buffer,
-      filename: `devolucoes-${eventId}.xlsx`,
-      contentType: XLSX_CONTENT_TYPE,
+      filename: `devolucoes-${eventId}.${format}`,
+      contentType: format === 'pdf' ? PDF_CONTENT_TYPE : XLSX_CONTENT_TYPE,
     };
   }
 

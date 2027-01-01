@@ -8,7 +8,9 @@ import {
 import { Test } from '@nestjs/testing';
 import { plainToInstance } from 'class-transformer';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { buildAuditDetails } from '../audit-log/audit-details.util';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
+import type { AuditEntry } from '../audit-log/interfaces/audit-entry.interface';
 import { SeatAllocationService } from '../buses/seat-allocation.service';
 import { EncryptionService } from '../common/encryption/encryption.service';
 import { PdfService } from '../common/pdf/pdf.service';
@@ -217,7 +219,7 @@ describe('EventPassengersService', () => {
   let congregationEventStatusMock: jest.Mocked<CongregationEventStatusService>;
   let pdfServiceMock: jest.Mocked<PdfService>;
   let xlsxServiceMock: jest.Mocked<XlsxService>;
-  let auditLogMock: { log: jest.Mock; buildCreateData: jest.Mock };
+  let auditMock: { record: jest.Mock; recordExport: jest.Mock };
   let seatAllocationMock: { lockDays: jest.Mock; fillFreeSeats: jest.Mock };
 
   beforeEach(async () => {
@@ -251,15 +253,9 @@ describe('EventPassengersService', () => {
     xlsxServiceMock = {
       generatePassengerList: jest.fn().mockResolvedValue(Buffer.from('PK-fake')),
     } as unknown as jest.Mocked<XlsxService>;
-    auditLogMock = {
-      log: jest.fn().mockResolvedValue(undefined),
-      buildCreateData: jest.fn().mockReturnValue({
-        action: 'CREATE',
-        entity: 'test',
-        entityId: 'test-id',
-        userId: USER_ID,
-        details: {},
-      }),
+    auditMock = {
+      record: jest.fn().mockResolvedValue(undefined),
+      recordExport: jest.fn().mockResolvedValue(undefined),
     };
 
     const module = await Test.createTestingModule({
@@ -271,7 +267,7 @@ describe('EventPassengersService', () => {
         { provide: CongregationEventStatusService, useValue: congregationEventStatusMock },
         { provide: PdfService, useValue: pdfServiceMock },
         { provide: XlsxService, useValue: xlsxServiceMock },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
         { provide: SeatAllocationService, useValue: seatAllocationMock },
       ],
     }).compile();
@@ -936,7 +932,6 @@ describe('EventPassengersService', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
       } as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       const result = await service.create(EVENT_ID, user, {
         passengerId: PASSENGER_ID,
@@ -969,7 +964,6 @@ describe('EventPassengersService', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
       } as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       const result = await service.create(EVENT_ID, user, {
         passengerId: PASSENGER_ID,
@@ -1066,7 +1060,6 @@ describe('EventPassengersService', () => {
         createdAt: new Date(),
         updatedAt: new Date(),
       } as never);
-      prismaMock.auditLog.create.mockResolvedValue({} as never);
 
       const result = await service.create(EVENT_ID, user, {
         passengerId: PASSENGER_ID,
@@ -1868,10 +1861,17 @@ describe('EventPassengersService', () => {
 
       await service.remove(EP_ID, buildUser());
 
-      expect(auditLogMock.log).toHaveBeenCalledWith('DELETE', 'EventPassenger', EP_ID, USER_ID, {
-        oldValues: expect.objectContaining({ passengerId: PASSENGER_ID, passenger: undefined }),
-        newValues: null,
+      const [[tx, entry]] = auditMock.record.mock.calls as [[unknown, AuditEntry]];
+      expect(tx).toBe(prismaMock);
+      expect(entry).toMatchObject({
+        action: 'DELETE',
+        entity: 'EventPassenger',
+        entityId: EP_ID,
+        userId: USER_ID,
       });
+      const { oldValues } = buildAuditDetails('EventPassenger', { oldValues: entry.oldValues });
+      expect(oldValues).toMatchObject({ passengerId: PASSENGER_ID });
+      expect(oldValues).not.toHaveProperty('passenger');
     });
 
     it('deve lançar NotFoundException quando inscrição não existe', async () => {
@@ -2178,13 +2178,12 @@ describe('EventPassengersService', () => {
 
       await service.exportPdf(CIRCUIT_ID, EVENT_ID, circuitUser(), CARRIER);
 
-      expect(auditLogMock.log).toHaveBeenCalledWith(
-        'EXPORT',
-        'EventPassengerPdf',
-        EVENT_ID,
-        USER_ID,
+      expect(auditMock.recordExport).toHaveBeenCalledWith(
         expect.objectContaining({
-          newValues: expect.objectContaining({
+          entity: 'EventPassengerPdf',
+          entityId: EVENT_ID,
+          userId: USER_ID,
+          metadata: expect.objectContaining({
             eventId: EVENT_ID,
             circuitId: CIRCUIT_ID,
             variant: 'carrier',
@@ -2192,15 +2191,6 @@ describe('EventPassengersService', () => {
           }),
         }),
       );
-    });
-
-    it('não deve interromper o export quando o audit log falha (fire-and-forget)', async () => {
-      setupHappyPath();
-      auditLogMock.log.mockRejectedValue(new Error('db down'));
-
-      const result = await service.exportPdf(CIRCUIT_ID, EVENT_ID, circuitUser(), BOARDING);
-
-      expect(result.buffer).toBeInstanceOf(Buffer);
     });
 
     it('deve marcar multiDay=false e um único bloco de dia em evento de dia único', async () => {
@@ -2302,13 +2292,12 @@ describe('EventPassengersService', () => {
 
         await service.exportXlsx(CIRCUIT_ID, EVENT_ID, circuitUser(), CARRIER);
 
-        expect(auditLogMock.log).toHaveBeenCalledWith(
-          'EXPORT',
-          'EventPassengerXlsx',
-          EVENT_ID,
-          USER_ID,
+        expect(auditMock.recordExport).toHaveBeenCalledWith(
           expect.objectContaining({
-            newValues: expect.objectContaining({
+            entity: 'EventPassengerXlsx',
+            entityId: EVENT_ID,
+            userId: USER_ID,
+            metadata: expect.objectContaining({
               eventId: EVENT_ID,
               circuitId: CIRCUIT_ID,
               variant: 'carrier',

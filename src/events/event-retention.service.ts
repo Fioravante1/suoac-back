@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { Prisma } from '../generated/prisma/client';
 import { EventStatus } from '../generated/prisma/enums';
 import { PrismaService } from '../prisma/prisma.service';
@@ -39,7 +39,7 @@ export class EventRetentionService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   @Cron('0 3 * * *', { name: PURGE_JOB_NAME, timeZone: EVENT_TIMEZONE })
@@ -103,15 +103,17 @@ export class EventRetentionService {
         return removed;
       }
 
-      await tx.auditLog.createMany({
-        data: removed.map((event) =>
-          this.auditLogService.buildCreateData('DELETE', 'Event', event.id, null, {
-            oldValues: { status: event.status, circuitId: event.circuitId },
-            newValues: null,
-            actor: { type: 'SYSTEM', job: PURGE_JOB_NAME, retentionYears: RETENTION_YEARS },
-          }),
-        ),
-      });
+      await this.auditRecorder.recordMany(
+        tx,
+        removed.map((event) => ({
+          action: 'DELETE',
+          entity: 'Event',
+          entityId: event.id,
+          userId: null,
+          oldValues: { status: event.status, circuitId: event.circuitId },
+          actor: { type: 'SYSTEM', job: PURGE_JOB_NAME, retentionYears: RETENTION_YEARS },
+        })),
+      );
 
       return removed;
     });

@@ -161,6 +161,33 @@ describe('Equipe da congregação e promoção de assistente (e2e)', () => {
       .expect(401);
   });
 
+  it('registra na auditoria o convite vencido que o convite novo substitui', async () => {
+    const { congAId, congAToken } = await seedTeamScenario();
+    const invite = (email: string): request.Test =>
+      request(ctx.app.getHttpServer())
+        .post(`/congregations/${congAId}/team/assistant`)
+        .set('Authorization', `Bearer ${congAToken}`)
+        .send({ name: 'Paulo Lima', email });
+    const first = await invite('primeiro@suoac.test').expect(201);
+    const { id: expiredId } = first.body as { id: string };
+    await ctx.prisma.invitation.update({ where: { id: expiredId }, data: { expiresAt: new Date(Date.now() - 1000) } });
+
+    await invite('segundo@suoac.test').expect(201);
+
+    const { revokedAt, createdById } = await ctx.prisma.invitation.findUniqueOrThrow({ where: { id: expiredId } });
+    const logs = await ctx.prisma.auditLog.findMany({ where: { entityId: expiredId, action: 'UPDATE' } });
+    expect(revokedAt).not.toBeNull();
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatchObject({
+      entity: 'Invitation',
+      userId: createdById,
+      details: {
+        oldValues: { revokedAt: null },
+        newValues: { revokedAt: revokedAt?.toISOString(), action: 'REPLACE_EXPIRED' },
+      },
+    });
+  });
+
   it('reenvia e cancela convite pendente, e bloqueia outros papéis e congregações com 403/404', async () => {
     const { congAId, congBId, circuitToken, congAToken, congBToken } = await seedTeamScenario();
 

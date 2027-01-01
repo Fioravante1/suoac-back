@@ -1,5 +1,5 @@
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import type { PrismaClient } from '../generated/prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 import { SeatAllocationService } from './seat-allocation.service';
@@ -11,7 +11,7 @@ describe('SeatAllocationService', () => {
 
   beforeEach(() => {
     prismaMock = mockDeep<PrismaClient>();
-    service = new SeatAllocationService(new AuditLogService({ client: prismaMock } as unknown as PrismaService));
+    service = new SeatAllocationService(new AuditRecorder({ client: prismaMock } as unknown as PrismaService));
   });
 
   it('deve registrar na auditoria cada poltrona entregue', async () => {
@@ -27,7 +27,11 @@ describe('SeatAllocationService', () => {
           entity: 'EventPassengerDay',
           entityId: 'epd-1',
           userId: 'user-1',
-          details: { oldValues: { busId: null, seatNumber: null }, newValues: seat },
+          details: {
+            oldValues: { busId: null, seatNumber: null },
+            newValues: seat,
+            changedFields: ['busId', 'seatNumber'],
+          },
         },
       ],
     });

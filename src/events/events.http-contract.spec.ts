@@ -3,7 +3,7 @@ import { APP_GUARD } from '@nestjs/core';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import request from 'supertest';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { EVENT_ERROR_CODES } from '../common/exceptions/field-error.util';
 import { createHttpContractApp } from '../common/http-testing/create-http-contract-app';
 import { PdfService } from '../common/pdf/pdf.service';
@@ -56,7 +56,7 @@ describe('EventsController — contrato HTTP de erros de participação (SUC-102
 
   beforeAll(async () => {
     prismaMock = mockDeep<PrismaClient>();
-    const auditMock = { log: jest.fn().mockResolvedValue(undefined) };
+    const auditMock = { record: jest.fn().mockResolvedValue(undefined) };
 
     app = await createHttpContractApp({
       controllers: [EventsController, DashboardController],
@@ -66,7 +66,7 @@ describe('EventsController — contrato HTTP de erros de participação (SUC-102
         { provide: EventOverviewService, useValue: {} },
         { provide: APP_GUARD, useClass: DynamicRoleGuard },
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: auditMock },
+        { provide: AuditRecorder, useValue: auditMock },
         { provide: PdfService, useValue: {} },
         { provide: XlsxService, useValue: {} },
       ],

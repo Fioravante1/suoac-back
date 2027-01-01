@@ -3,7 +3,7 @@ import { APP_GUARD } from '@nestjs/core';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import request from 'supertest';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { MustChangePasswordGuard } from '../auth/guards/must-change-password.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
@@ -69,6 +69,7 @@ describe('UsersController — contrato HTTP', () => {
 
   beforeAll(async () => {
     prismaMock = mockDeep<PrismaClient>();
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClient) => Promise<unknown>) => fn(prismaMock));
 
     app = await createHttpContractApp({
       controllers: [UsersController],
@@ -79,7 +80,7 @@ describe('UsersController — contrato HTTP', () => {
         { provide: APP_GUARD, useClass: RolesGuard },
         { provide: PrismaService, useValue: { client: prismaMock } },
         { provide: HashingService, useValue: { hash: jest.fn() } },
-        { provide: AuditLogService, useValue: { log: jest.fn().mockResolvedValue(undefined) } },
+        { provide: AuditRecorder, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
       ],
     });
   });

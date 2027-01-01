@@ -81,3 +81,14 @@ Adicione logs nos services usando `Logger` do `@nestjs/common` (`private readonl
 - **Não logar em controllers** — são anêmicos; o `pino-http` já cobre request/response automaticamente.
 - **Não logar payloads completos** — apenas IDs e metadados relevantes (code, circuitId, nome de circuito ou de congregação; nunca nome de pessoa). A redaction do Pino cuida de campos sensíveis.
 - **Nunca usar `console.log`** — sempre `this.logger.log()`, `this.logger.warn()`, etc.
+
+### Auditoria não é log
+
+Log diz o que o processo fez e some com o tempo. `audit_logs` diz quem mudou o quê, e fica 2 anos.
+
+- **Fazer:** registrar a escrita sensível com `AuditRecorder.record(tx, …)`, na mesma transação, com ids, autor,
+  ação e nomes dos campos alterados. Limpeza periódica loga só a quantidade.
+- **Não fazer:** trocar o registro de auditoria por `logger.log`, engolir o erro dele num `catch` com log
+  (nem na exportação: sem registro, o arquivo não sai), nem repetir no log o conteúdo de `details`.
+
+As regras completas estão em `prisma-e-banco.md`, na seção de auditoria.

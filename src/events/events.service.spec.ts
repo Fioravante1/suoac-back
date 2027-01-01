@@ -2,7 +2,7 @@ import { ConflictException, ForbiddenException, NotFoundException, Unprocessable
 import { Test } from '@nestjs/testing';
 import { matches, mockDeep, type DeepMockProxy } from 'jest-mock-extended';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import { Prisma, type PrismaClient as PrismaClientType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { CreateEventDto } from './dto/create-event.dto';
@@ -153,17 +153,18 @@ function buildUser(overrides: Partial<JwtPayload> = {}): JwtPayload {
 describe('EventsService', () => {
   let service: EventsService;
   let prismaMock: DeepMockProxy<PrismaClientType>;
-  let auditLogMock: jest.Mocked<Pick<AuditLogService, 'log'>>;
+  let auditMock: jest.Mocked<Pick<AuditRecorder, 'record'>>;
 
   beforeEach(async () => {
     prismaMock = mockDeep<PrismaClientType>();
-    auditLogMock = { log: jest.fn().mockResolvedValue(undefined) };
+    prismaMock.$transaction.mockImplementation((fn: (tx: PrismaClientType) => Promise<unknown>) => fn(prismaMock));
+    auditMock = { record: jest.fn().mockResolvedValue(undefined) };
 
     const module = await Test.createTestingModule({
       providers: [
         EventsService,
         { provide: PrismaService, useValue: { client: prismaMock } },
-        { provide: AuditLogService, useValue: auditLogMock },
+        { provide: AuditRecorder, useValue: auditMock },
       ],
     }).compile();
 
@@ -1278,7 +1279,7 @@ describe('EventsService', () => {
       const cancelledEvent = buildPrismaEvent({ status: 'CANCELLED' });
 
       prismaMock.event.findUnique.mockResolvedValue(event as never);
-      prismaMock.$transaction.mockResolvedValue([cancelledEvent, { count: 2 }, { count: 3 }] as never);
+      prismaMock.event.update.mockResolvedValue(cancelledEvent as never);
 
       const result = await service.cancel(eventId, buildUser());
 
@@ -1333,7 +1334,7 @@ describe('EventsService', () => {
 
     it('deve lançar ConflictException quando o status muda depois da leitura', async () => {
       prismaMock.event.findUnique.mockResolvedValue(buildPrismaEvent({ status: 'OPEN' }) as never);
-      prismaMock.$transaction.mockRejectedValue(
+      prismaMock.event.update.mockRejectedValue(
         new Prisma.PrismaClientKnownRequestError('não encontrado', { code: 'P2025', clientVersion: '7' }),
       );
 
@@ -1345,7 +1346,7 @@ describe('EventsService', () => {
       const cancelledEvent = buildPrismaEvent({ status: 'CANCELLED' });
 
       prismaMock.event.findUnique.mockResolvedValue(event as never);
-      prismaMock.$transaction.mockResolvedValue([cancelledEvent, { count: 1 }, { count: 1 }] as never);
+      prismaMock.event.update.mockResolvedValue(cancelledEvent as never);
 
       await service.cancel(eventId, buildUser());
 
@@ -1421,11 +1422,9 @@ describe('EventsService', () => {
       const cancelledAt = new Date('2026-10-08T15:00:00Z');
       const cancelledBy = { id: userId, name: 'Marcos Oliveira' };
       prismaMock.event.findUnique.mockResolvedValue(buildPrismaEvent({ status: 'OPEN' }) as never);
-      prismaMock.$transaction.mockResolvedValue([
-        buildPrismaEvent({ status: 'CANCELLED', cancelledAt, cancelledBy }),
-        {},
-        {},
-      ]);
+      prismaMock.event.update.mockResolvedValue(
+        buildPrismaEvent({ status: 'CANCELLED', cancelledAt, cancelledBy }) as never,
+      );
       const result = await service.cancel(eventId, buildUser());
       expect(prismaMock.event.update).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1547,8 +1546,11 @@ describe('EventsService', () => {
         const result = await service.duplicate(eventId, user);
 
         expect(result.createdById).toBe(user.sub);
-        expect(auditLogMock.log).toHaveBeenCalledWith('CREATE', 'Event', 'copia', user.sub, {
-          oldValues: null,
+        expect(auditMock.record).toHaveBeenCalledWith(prismaMock, {
+          action: 'CREATE',
+          entity: 'Event',
+          entityId: 'copia',
+          userId: user.sub,
           newValues: expect.objectContaining({ duplicatedFromEventId: eventId }),
         });
       },
@@ -1570,7 +1572,7 @@ describe('EventsService', () => {
       await expect(service.duplicate(eventId, buildUser())).rejects.toThrow(NotFoundException);
 
       expect(prismaMock.event.create).not.toHaveBeenCalled();
-      expect(auditLogMock.log).not.toHaveBeenCalled();
+      expect(auditMock.record).not.toHaveBeenCalled();
     });
 
     it('retorna 404 para origem existente em outro circuito sem revelar ou copiar seus dados', async () => {
@@ -1588,7 +1590,7 @@ describe('EventsService', () => {
         expect.objectContaining({ where: { id: eventId, circuitId } }),
       );
       expect(prismaMock.event.create).not.toHaveBeenCalled();
-      expect(auditLogMock.log).not.toHaveBeenCalled();
+      expect(auditMock.record).not.toHaveBeenCalled();
     });
 
     it('preserva evento sem dias como rascunho sem criar dias fictícios', async () => {
@@ -1601,13 +1603,13 @@ describe('EventsService', () => {
       );
     });
 
-    it('não falha a duplicação quando a auditoria rejeita', async () => {
+    it('falha a duplicação quando a auditoria falha', async () => {
       prismaMock.event.findFirst.mockResolvedValue(buildPrismaEventWithDays() as never);
       prismaMock.event.create.mockResolvedValue(buildPrismaEventWithDays({ id: 'copia' }) as never);
-      auditLogMock.log.mockRejectedValue(new Error('auditoria indisponível'));
+      auditMock.record.mockRejectedValue(new Error('auditoria indisponível'));
 
-      await expect(service.duplicate(eventId, buildUser())).resolves.toMatchObject({ id: 'copia', status: 'DRAFT' });
-      expect(auditLogMock.log).toHaveBeenCalledTimes(1);
+      await expect(service.duplicate(eventId, buildUser())).rejects.toThrow('auditoria indisponível');
+      expect(auditMock.record).toHaveBeenCalledTimes(1);
     });
   });
 

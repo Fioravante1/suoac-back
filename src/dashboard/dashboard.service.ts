@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
-import { AuditLogService } from '../audit-log/audit-log.service';
+import { AuditRecorder } from '../audit-log/audit-recorder.service';
 import {
   checkCircuitOwnership,
   getUserCongregationIds,
@@ -49,7 +49,7 @@ export class DashboardService {
     private readonly prisma: PrismaService,
     private readonly pdfService: PdfService,
     private readonly xlsxService: XlsxService,
-    private readonly auditLogService: AuditLogService,
+    private readonly auditRecorder: AuditRecorder,
   ) {}
 
   async getDashboard(eventId: string, user: JwtPayload, congregationId?: string): Promise<DashboardResponse> {
@@ -174,12 +174,12 @@ export class DashboardService {
 
     this.logger.log(`Resumo financeiro exportado — eventId=${eventId}, format=${format}`);
 
-    void this.auditLogService
-      .log('EXPORT', 'FinancialSummary', eventId, user.sub, {
-        oldValues: null,
-        newValues: { eventId, circuitId, format, totalCongregations: summary.congregations.length },
-      })
-      .catch((err: unknown) => this.logger.error({ err }, 'Falha ao gravar audit log de export'));
+    await this.auditRecorder.recordExport({
+      entity: 'FinancialSummary',
+      entityId: eventId,
+      userId: user.sub,
+      metadata: { eventId, circuitId, format, totalCongregations: summary.congregations.length },
+    });
 
     return {
       buffer,
